@@ -323,11 +323,32 @@ function createFetchCompatibleResponse(res) {
     status: res.statusCode || 500,
     statusText: res.statusMessage || '',
     headers: {
+      has(name) {
+        if (!name) return false;
+        return rawHeaders[String(name).toLowerCase()] !== undefined;
+      },
       get(name) {
         if (!name) return null;
         const val = rawHeaders[String(name).toLowerCase()];
         if (val === undefined) return null;
         return Array.isArray(val) ? val.join(', ') : String(val);
+      },
+      forEach(cb, thisArg) {
+        if (typeof cb !== 'function') return;
+        for (const [k, rawVal] of Object.entries(rawHeaders)) {
+          if (rawVal === undefined) continue;
+          const v = Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal);
+          cb.call(thisArg, v, k.toLowerCase(), this);
+        }
+      },
+      *entries() {
+        for (const [k, rawVal] of Object.entries(rawHeaders)) {
+          if (rawVal === undefined) continue;
+          yield [k.toLowerCase(), Array.isArray(rawVal) ? rawVal.join(', ') : String(rawVal)];
+        }
+      },
+      [Symbol.iterator]() {
+        return this.entries();
       },
       getSetCookie() {
         return setCookieList;
@@ -339,6 +360,10 @@ function createFetchCompatibleResponse(res) {
         webStream = Readable.toWeb(res);
       }
       return webStream;
+    },
+    async arrayBuffer() {
+      const buf = await collectBuffer();
+      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     },
     async text() {
       const buf = await collectBuffer();

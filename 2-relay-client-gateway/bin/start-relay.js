@@ -43,6 +43,7 @@ const { loadEnv, PROJECT_ROOT, parseEnv } = require('../src/env');
 loadEnv();
 
 const { createRelayServer } = require('../src/relay-server');
+const { resolveSystemProxyInfo } = require('../src/system-proxy');
 
 function isLoopbackUrl(rawUrl) {
   try {
@@ -92,12 +93,22 @@ async function ensureLocalProofServer() {
     return null;
   }
 
+  const proxyInfo = await resolveSystemProxyInfo().catch(() => null);
+  const detectedProxyUrl = proxyInfo && proxyInfo.proxyUrl ? proxyInfo.proxyUrl : null;
   const childEnv = {
     ...parsedProofEnv,
     ...process.env,
     PROOF_HOST: localHost,
     PROOF_PORT: String(localPort),
   };
+  if (detectedProxyUrl && !childEnv.HTTPS_PROXY && !childEnv.https_proxy && !childEnv.HTTP_PROXY && !childEnv.http_proxy) {
+    childEnv.HTTPS_PROXY = detectedProxyUrl;
+    childEnv.HTTP_PROXY = detectedProxyUrl;
+    childEnv.NO_PROXY = childEnv.NO_PROXY || '127.0.0.1,localhost,::1';
+  }
+  if (childEnv.HTTPS_PROXY || childEnv.https_proxy || childEnv.HTTP_PROXY || childEnv.http_proxy) {
+    childEnv.NODE_USE_ENV_PROXY = childEnv.NODE_USE_ENV_PROXY || '1';
+  }
 
   console.log(`[Relay Gateway] 正在自动启动本地 WAA 签名服务 (${localUrl})...`);
   const child = spawn(process.execPath, [proofEntry], {

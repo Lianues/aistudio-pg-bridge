@@ -16,7 +16,9 @@
  */
 
 const crypto = require('node:crypto');
+const path = require('node:path');
 const { CookieStore } = require('./cookie-store');
+const { fetchWithSystemProxyFallback } = require('./system-proxy');
 
 const EXPIRED_ERROR_TEXT = 'AI Studio 会话已失效（需重新导出 Cookie）';
 
@@ -125,7 +127,7 @@ async function probeAccountIdentity(cookies, authUser, opts = {}) {
   const u = Number(authUser) || 0;
   const url = `https://aistudio.google.com/u/${u}/prompts/new_chat`;
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithSystemProxyFallback(url, {
       headers: {
         'user-agent': opts.userAgent || DEFAULT_USER_AGENT,
         cookie: cookies,
@@ -241,9 +243,10 @@ class RelayAccountStore {
     if (!this.cookieStore) return 0;
     const files = this.cookieStore.list();
     let loaded = 0;
+    const migrateIds = new Set();
     this._loading = true;
     try {
-      for (const { file, data } of files) {
+      for (const { file, data, mtimeMs } of files) {
         try {
           const pub = this.addAccount(
             {
@@ -257,10 +260,17 @@ class RelayAccountStore {
           );
           const restored = this.accounts.get(pub.accountId);
           if (restored) {
-            if (data.updatedAt) {
-              restored.updatedAt = Number(data.updatedAt) || restored.updatedAt;
-              restored.lastRotatedAt = Number(data.lastRotatedAt) || restored.updatedAt;
+            const canonicalFile = this.cookieStore.fileFor(pub.accountId);
+            if (path.resolve(file) !== path.resolve(canonicalFile)) {
+              migrateIds.add(pub.accountId);
+            } else {
+              migrateIds.delete(pub.accountId);
             }
+            restored.updatedAt =
+              Number(data.updatedAt) || Number(mtimeMs) || restored.updatedAt;
+            // Never synthesize `lastRotatedAt = now` when absent on disk, otherwise
+            // startup skips RotateCookies for 7 minutes on unrotated credentials.
+            restored.lastRotatedAt = data.lastRotatedAt ? Number(data.lastRotatedAt) : 0;
             if (data.email) restored.email = String(data.email);
             if (data.gaiaId) restored.gaiaId = String(data.gaiaId);
             if (data.disabled || data.status === 'disabled') {
@@ -271,16 +281,25 @@ class RelayAccountStore {
               restored.expiredAt = Number(data.expiredAt) || Date.now();
               if (!restored.disabled) restored.status = 'error';
               restored.lastError = data.lastError || EXPIRED_ERROR_TEXT;
+            } else {
+              restored.expiredAt = null;
+              if (!restored.disabled) restored.status = 'ready';
+              restored.lastError = null;
             }
             const curBucket = currentQuotaBucket();
             if (data.dailyBucket === curBucket) {
               restored.dailyBucket = curBucket;
-              restored.requestsCount = Number(data.requestsCount || 0);
-              restored.dailyModelCounts =
-                data.dailyModelCounts && typeof data.dailyModelCounts === 'object'
-                  ? { ...data.dailyModelCounts }
-                  : {};
-            } else {
+              restored.requestsCount = Math.max(
+                Number(restored.requestsCount || 0),
+                Number(data.requestsCount || 0),
+              );
+              if (data.dailyModelCounts && typeof data.dailyModelCounts === 'object') {
+                restored.dailyModelCounts = {
+                  ...(restored.dailyModelCounts || {}),
+                  ...data.dailyModelCounts,
+                };
+              }
+            } else if (!restored.dailyBucket || restored.dailyBucket !== curBucket) {
               restored.dailyBucket = curBucket;
               restored.requestsCount = 0;
               restored.dailyModelCounts = {};
@@ -295,6 +314,10 @@ class RelayAccountStore {
       this._loading = false;
     }
     this.syncSiblingSessions();
+    for (const id of migrateIds) {
+      const entry = this.accounts.get(id);
+      if (entry) this.persist(entry);
+    }
     return loaded;
   }
 
@@ -512,7 +535,7 @@ class RelayAccountStore {
       status: existing && existing.disabled ? 'disabled' : 'ready',
       addedAt: existing ? existing.addedAt : now,
       updatedAt: now,
-      lastRotatedAt: now,
+      lastRotatedAt: 0,
       lastUsedAt: existing ? existing.lastUsedAt : 0,
       dailyBucket: curBucket,
       requestsCount: sameBucket ? existing.requestsCount || 0 : 0,
@@ -686,7 +709,7 @@ class RelayAccountStore {
    * Used after a local `RotateCookies` refresh or a `Set-Cookie` update, so the
    * next request starts from the refreshed set instead of the stale one.
    */
-  updateCookies(rawInput, authUser = 0, newCookies = '') {
+  updateCookies(rawInput, authUser = 0, newCookies = '', options = {}) {
     const oldMin = extractMinimalCookies(rawInput);
     if (oldMin.map.size === 0) return null;
     const accountId = computeAccountId(oldMin.map, Number(authUser || 0));
@@ -694,6 +717,7 @@ class RelayAccountStore {
     if (min.map.size === 0) return null;
     const anchor = computeSessionAnchor(min.map) || computeSessionAnchor(oldMin.map);
     const now = Date.now();
+    const markRotated = Boolean(options && options.markRotated);
     let targetEntry = this.accounts.get(accountId) || null;
     for (const sib of this.accounts.values()) {
       const sibMin = extractMinimalCookies(sib.cookies);
@@ -708,7 +732,11 @@ class RelayAccountStore {
       sib.cookieCount = mergedMap.size;
       sib.cookieNames = Array.from(mergedMap.keys());
       sib.updatedAt = now;
-      sib.lastRotatedAt = now;
+      // Passive Set-Cookie updates from GenerateContent only touch SIDCC; they
+      // must NOT advance `lastRotatedAt`, otherwise active usage starves RotateCookies!
+      if (markRotated) {
+        sib.lastRotatedAt = now;
+      }
       if (sib.status === 'error' && String(sib.lastError || '').includes('401')) {
         sib.status = 'ready';
         sib.lastError = null;
