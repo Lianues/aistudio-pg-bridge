@@ -288,6 +288,7 @@ async function resolveSessionRotationToken(map, options = {}) {
   const fetchFn = options.fetchFn || globalThis.fetch;
   const ua =
     options.userAgent ||
+    process.env.WAA_UA ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
   const pageUpdated = [];
 
@@ -365,7 +366,9 @@ async function rotateGoogleCookies(map, options = {}) {
   }
 
   const fetchFn = options.fetchFn || globalThis.fetch;
-  const ua = options.userAgent ||
+  const ua =
+    options.userAgent ||
+    process.env.WAA_UA ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
   try {
     const sessionKey = computeRotationSessionKey(map);

@@ -22,9 +22,9 @@ const { fetchWithSystemProxyFallback } = require('./system-proxy');
 
 const EXPIRED_ERROR_TEXT = 'AI Studio 会话已失效（需重新导出 Cookie）';
 
-// UA used only for the identity probe (plain HTML GET, no BotGuard involved).
+// Keep identity-probe UA consistent with relay-server and 3-waa-proof-server.
 const DEFAULT_USER_AGENT =
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
 
 const MINIMAL_COOKIE_WHITELIST = new Set([
   'SID',
@@ -129,7 +129,7 @@ async function probeAccountIdentity(cookies, authUser, opts = {}) {
   try {
     const res = await fetchWithSystemProxyFallback(url, {
       headers: {
-        'user-agent': opts.userAgent || DEFAULT_USER_AGENT,
+        'user-agent': opts.userAgent || process.env.WAA_UA || DEFAULT_USER_AGENT,
         cookie: cookies,
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },

@@ -12,8 +12,14 @@ const { fetchWithSystemProxyFallback } = require('./system-proxy');
 
 const DEFAULT_AISTUDIO_ORIGIN = 'https://aistudio.google.com';
 const DEFAULT_GOOGLE_API_KEY = 'AIzaSyDdP816MREB3SkjZO04QXbjsigfcI0GWOs';
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
 const BENEFIT_TIER_URL =
   'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetAiStudioBenefitTier';
+
+function resolveUserAgent(explicit) {
+  return explicit || process.env.WAA_UA || DEFAULT_USER_AGENT;
+}
 
 const PSIDTS_COOKIE_NAMES = new Set([
   '__Secure-1PSIDTS',
@@ -179,9 +185,7 @@ async function resolveSessionRotationToken(cookieMap, options = {}) {
   }
 
   const fetchFn = options.fetchFn || fetchWithSystemProxyFallback;
-  const userAgent =
-    options.userAgent ||
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+  const userAgent = resolveUserAgent(options.userAgent);
   const pageUpdated = [];
 
   const pageRes = await fetchFn(ROTATE_PAGE_URL, {
@@ -265,9 +269,7 @@ async function rotateGoogleCookies(cookieMap, options = {}) {
   }
 
   const fetchFn = options.fetchFn || fetchWithSystemProxyFallback;
-  const userAgent =
-    options.userAgent ||
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+  const userAgent = resolveUserAgent(options.userAgent);
   try {
     const sessionKey = computeRotationSessionKey(cookieMap);
     const tokenInfo = await resolveSessionRotationToken(cookieMap, options);
@@ -348,9 +350,7 @@ async function refreshAiStudioSidcc(cookieMap, options = {}) {
     return { ok: false, status: 0, updated: [], skipped: 'missing_sapisid', mode: 'sidcc_keepalive' };
   }
   const fetchFn = options.fetchFn || fetchWithSystemProxyFallback;
-  const userAgent =
-    options.userAgent ||
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+  const userAgent = resolveUserAgent(options.userAgent);
   const hadPsidts =
     cookieMap.has('__Secure-1PSIDTS') || cookieMap.has('__Secure-3PSIDTS');
 
@@ -413,5 +413,7 @@ module.exports = {
   applySetCookies,
   toCookieHeader,
   parseRotateCookiesPageToken,
+  resolveUserAgent,
+  DEFAULT_USER_AGENT,
   PSIDTS_COOKIE_NAMES,
 };

@@ -23,6 +23,7 @@ const {
   refreshAiStudioSidcc,
   applySetCookies,
   toCookieHeader,
+  resolveUserAgent,
   PSIDTS_COOKIE_NAMES,
 } = require('./cookie-rotate');
 const {
@@ -335,15 +336,14 @@ const EXPIRED_SESSION_REASON = 'AI Studio 会话已失效（需重新导出 Cook
  * else (429, 5xx, network failure) is treated as ALIVE so a transient hiccup
  * can never mark a working credential as dead.
  */
-async function probeAiStudioSession(cookieHeader) {
+async function probeAiStudioSession(cookieHeader, userAgent = null) {
   if (!cookieHeader) return { alive: false, reason: 'no_cookies' };
   try {
     const res = await fetchWithSystemProxyFallback(AISTUDIO_HOME_URL, {
       method: 'GET',
       headers: {
         cookie: cookieHeader,
-        'user-agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36',
+        'user-agent': resolveUserAgent(userAgent),
       },
       redirect: 'manual',
     });
@@ -1923,9 +1923,7 @@ class WaaRelayClient {
         this.accountStore.addAccount(this.defaultCookies, this.defaultAuthUser, null, 'startup');
       } catch {}
     }
-    this.userAgent =
-      options.userAgent ||
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+    this.userAgent = resolveUserAgent(options.userAgent);
   }
 
   async requestProof({ cookies, authUser, g1Tier, model, wireContents, generationConfig, forceRefresh }) {
@@ -2081,7 +2079,7 @@ class WaaRelayClient {
 
   /** Public wrapper so the rotation loop can probe without re-implementing it. */
   probeAiStudioSession(cookieHeader) {
-    return probeAiStudioSession(cookieHeader);
+    return probeAiStudioSession(cookieHeader, this.userAgent);
   }
 
   async openGenerateStream(params, retryState = null) {
@@ -2330,7 +2328,7 @@ class WaaRelayClient {
           state.rotatedAccounts.add(rotateKey);
           const beforeMap = extractMinimalCookies(auth.cookies || '').map;
           const beforeTs = `${beforeMap.get('__Secure-1PSIDTS') || ''}|${beforeMap.get('__Secure-3PSIDTS') || ''}`;
-          const probe = await probeAiStudioSession(auth.cookies);
+          const probe = await probeAiStudioSession(auth.cookies, this.userAgent);
           if (!probe.alive) {
             this.markAccountExpired(auth.cookies, auth.authUser);
           } else {
