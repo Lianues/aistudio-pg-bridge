@@ -94,7 +94,14 @@ async function ensureLocalProofServer() {
   }
 
   const proxyInfo = await resolveSystemProxyInfo().catch(() => null);
-  const detectedProxyUrl = proxyInfo && proxyInfo.proxyUrl ? proxyInfo.proxyUrl : null;
+  const proxySource = proxyInfo && proxyInfo.source ? String(proxyInfo.source) : '';
+  // Only propagate confirmed HTTP proxy sources (env, OS system proxy, or Clash/Mihomo controller).
+  // Never propagate blind TCP-scanned `auto-port:*` entries (e.g. SOCKS5 7891 / 10808) because
+  // `3-waa-proof-server` uses native `NODE_USE_ENV_PROXY=1` without a direct-connect fallback.
+  const detectedProxyUrl =
+    proxyInfo && proxyInfo.proxyUrl && !proxySource.startsWith('auto-port:')
+      ? proxyInfo.proxyUrl
+      : null;
   const childEnv = {
     ...parsedProofEnv,
     ...process.env,

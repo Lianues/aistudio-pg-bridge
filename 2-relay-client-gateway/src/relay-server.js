@@ -2626,26 +2626,36 @@ class WaaRelayClient {
   }
 }
 
-function readJsonBody(req, maxBytes = 8 * 1024 * 1024) {
+function readJsonBody(req, maxBytes = Number(process.env.MAX_BODY_BYTES || 0)) {
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 0;
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > maxBytes) {
-        reject(new Error('Request body too large'));
-        req.destroy();
+      if (limit > 0 && total > limit) {
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        const err = new Error(`Request body too large (limit ${limit} bytes)`);
+        err.httpStatus = 413;
+        reject(err);
+        return;
+      }
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
       } catch (e) {
-        reject(new Error(`Invalid JSON body: ${e.message}`));
+        const err = new Error(`Invalid JSON body: ${e.message}`);
+        err.httpStatus = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
