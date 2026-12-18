@@ -1058,29 +1058,6 @@ async function submitLogin(e) {
 </html>`;
 }
 
-// 网页模型清单：包装模式在前，统一带 (防外审截断-) 前缀
-const DASHBOARD_TEXT_MODELS = [
-  'gemini-4-argon(-high/low)',
-  'gemini-4-carbon(-low/medium/high)',
-  'gemini-4-neon(-low/medium/high/xhigh)',
-  'gemini-4-hydrogen(-low/medium/high/xhigh)',
-  'gemini-3.8-flash(-high/low)',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite(-high/low)',
-  'gemini-3.1-pro-preview(-high/low)',
-];
-const DASHBOARD_IMAGE_MODELS = [
-  'gemini-nano-banana-2.1',
-  'gemini-3.1-flash-image',
-  'gemini-3.1-flash-lite-image',
-  'gemini-3-pro-image',
-];
-const DASHBOARD_MODEL_LIST = [
-  ...DASHBOARD_TEXT_MODELS.map((m) => `(防外审截断-)${m}`),
-  ...DASHBOARD_TEXT_MODELS,
-  ...DASHBOARD_IMAGE_MODELS,
-].join(' / ');
-
 function renderDashboardHtml({
   apiKey,
   defaultModel = 'gemini-3.8-flash',
@@ -1262,18 +1239,80 @@ function renderDashboardHtml({
   th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; background: var(--surface-sub); }
   td { font-family: ui-monospace, monospace; font-size: 12.5px; }
-  textarea, input[type="number"] {
+  textarea, input[type="number"], input[type="text"], select {
     width: 100%;
     background: var(--surface-sub);
     border: 1px solid var(--border);
     color: var(--fg);
-    padding: 10px 12px;
+    padding: 8px 11px;
     font-size: 12.5px;
     font-family: ui-monospace, monospace;
     outline: none;
   }
-  textarea:focus, input[type="number"]:focus { border-color: var(--border-strong); }
+  textarea:focus, input[type="number"]:focus, input[type="text"]:focus, select:focus { border-color: var(--border-strong); }
   .import-bar { display: flex; gap: 10px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
+  /* model catalog & template panel */
+  .model-tpl-panel {
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .tpl-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
+  .tpl-label { font-size: 11px; font-family: ui-monospace, monospace; text-transform: uppercase; color: var(--muted); min-width: 78px; flex-shrink: 0; }
+  .chk-inline { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; font-family: ui-monospace, monospace; user-select: none; }
+  .chk-inline input { width: auto; margin: 0; cursor: pointer; }
+  .lvl-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-family: ui-monospace, monospace;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.1s ease;
+  }
+  .lvl-chip input { width: auto; margin: 0; cursor: pointer; }
+  .lvl-chip.supported { border-color: var(--border-strong); color: var(--fg); }
+  .lvl-chip.unsupported { border-style: dashed; opacity: 0.65; }
+  .lvl-chip.checked { background: var(--fg); color: var(--bg); border-color: var(--fg); opacity: 1; }
+  .lvl-chip.checked input { accent-color: var(--bg); }
+  .lvl-dot { width: 5px; height: 5px; background: currentColor; border-radius: 50%; display: inline-block; opacity: 0.85; }
+  .model-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .model-toolbar input[type="text"] { width: 220px; padding: 6px 10px; font-size: 12px; }
+  .cat-btn {
+    padding: 4px 10px;
+    font-size: 11.5px;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    font-weight: 500;
+  }
+  .cat-btn.active { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
+  .model-table-wrap { max-height: 520px; overflow-y: auto; border: 1px solid var(--border); }
+  .model-table-wrap table th { position: sticky; top: 0; z-index: 2; }
+  .model-table-wrap tr.model-disabled { opacity: 0.6; }
+  .model-table-wrap tr.model-disabled:hover { opacity: 0.92; }
+  .model-name-cell { display: flex; flex-direction: column; gap: 3px; }
+  .model-meta-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+  .lvl-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .preview-box {
+    margin-top: 12px;
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    padding: 10px 12px;
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+  }
+  .preview-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .preview-text { word-break: break-all; line-height: 1.6; max-height: 140px; overflow-y: auto; color: var(--fg); }
   pre {
     background: var(--surface-sub);
     border: 1px solid var(--border);
@@ -1296,6 +1335,7 @@ function renderDashboardHtml({
     .import-bar { flex-direction: column; align-items: stretch; }
     .import-bar input[type="number"] { width: 100% !important; }
     .import-bar button { width: 100%; padding: 10px; }
+    .model-toolbar input[type="text"] { width: 100%; }
     table, thead, tbody, th, td, tr { display: block; }
     thead tr { display: none; }
     tbody tr {
@@ -1358,6 +1398,35 @@ function renderDashboardHtml({
   .import-mail { font-weight: 600; }
   .import-meta { color: var(--muted); font-size: 11.5px; margin-left: auto; text-align: right; }
   .import-meta em { color: #b26a00; font-style: normal; }
+  /* model picker modal (matches #import-modal) */
+  #model-picker-modal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.45);
+    z-index: 1000;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  #model-picker-modal .modal-card {
+    background: var(--surface);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    width: min(760px, 100%);
+    max-height: 84vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #model-picker-modal .modal-head { padding: 14px 16px 10px; font-size: 13px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  #model-picker-modal .modal-tools { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface-sub); display: flex; flex-direction: column; gap: 8px; }
+  #model-picker-modal .modal-body { padding: 6px 16px; overflow-y: auto; flex: 1; background: var(--surface); }
+  #model-picker-modal .modal-foot { padding: 10px 16px 14px; display: flex; gap: 8px; align-items: center; justify-content: flex-end; border-top: 1px solid var(--border); flex-wrap: wrap; background: var(--surface-sub); }
+  #model-picker-modal .import-row:hover { background: var(--surface-sub); }
+  .picker-row-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .picker-row-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -1480,14 +1549,122 @@ function renderDashboardHtml({
     </div>
     <div class="kv-row">
       <span class="kv-label">Models:</span>
-      <code class="box">${DASHBOARD_MODEL_LIST}</code>
+      <code class="box" id="models-summary-box">尚未获取上游模型列表，请先导入 Cookie 后在下方点击「从上游获取模型」</code>
+      <div class="kv-actions">
+        <button class="secondary" onclick="copyModelSummary()">复制清单</button>
+      </div>
     </div>
     <pre id="curl-example"></pre>
   </div>
 
   <div class="card">
     <h2>
-      <span>03 // 最近报错日志</span>
+      <span>03 // 模型列表与模板配置</span>
+      <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="pill gray" id="models-stat-pill">未拉取</span>
+        <span class="pill gray" id="models-save-pill" style="display:none;"></span>
+        <select id="models-fetch-account" style="width:auto;min-width:140px;padding:4px 8px;font-size:11.5px;">
+          <option value="">自动选择账号</option>
+        </select>
+        <button id="models-refresh-btn" onclick="openModelPicker()" style="padding:5px 12px;font-size:12px;">🔄 获取并选择模型</button>
+      </span>
+    </h2>
+
+    <div class="model-tpl-panel">
+      <div class="tpl-row">
+        <span class="tpl-label">包装模板</span>
+        <label class="chk-inline">
+          <input type="checkbox" id="tpl-anticensor-enabled" onchange="onTemplateFieldChange()">
+          默认启用防外审截断前缀
+        </label>
+        <input type="text" id="tpl-anticensor-prefix" value="防外审截断-" style="width:140px;padding:4px 8px;font-size:12px;" placeholder="前缀如 防外审截断-" onchange="onTemplateFieldChange()">
+        <label class="chk-inline">
+          <input type="checkbox" id="tpl-include-base" onchange="onTemplateFieldChange()">
+          默认包含基础模型名
+        </label>
+      </div>
+      <div class="tpl-row">
+        <span class="tpl-label">思考模板</span>
+        <div class="lvl-group" id="tpl-levels-group"></div>
+        <span style="font-size:11px;color:var(--muted);">（实线边框表示上游返回的原生支持等级，虚线仍可手动强制勾选）</span>
+      </div>
+      <div class="tpl-row" style="gap:6px;">
+        <span class="tpl-label">快捷操作</span>
+        <button class="secondary" onclick="applyModelPreset('enabled')" style="padding:4px 10px;font-size:11.5px;">应用模板到已启用</button>
+        <button class="secondary" onclick="applyModelPreset('recommended')" style="padding:4px 10px;font-size:11.5px;">推荐（文本+生图）</button>
+        <button class="secondary" onclick="applyModelPreset('text')" style="padding:4px 10px;font-size:11.5px;">全选文本</button>
+        <button class="secondary" onclick="applyModelPreset('image')" style="padding:4px 10px;font-size:11.5px;">全选生图</button>
+        <button class="secondary" onclick="applyModelPreset('all_with_supported')" style="padding:4px 10px;font-size:11.5px;">全选可生成</button>
+        <button class="secondary" onclick="applyModelPreset('clear')" style="padding:4px 10px;font-size:11.5px;">清空启用</button>
+      </div>
+    </div>
+
+    <div class="model-toolbar">
+      <input type="text" id="model-search-input" placeholder="搜索模型 ID 或名称…" oninput="renderModelTable()">
+      <div id="model-cat-tabs" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+    </div>
+
+    <div class="model-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:46px;">启用</th>
+            <th>模型 ID / 上游信息</th>
+            <th style="width:68px;">基础名</th>
+            <th style="width:90px;">防外审截断</th>
+            <th>思考强度模板</th>
+            <th style="width:60px;">展开数</th>
+            <th style="width:64px;">操作</th>
+          </tr>
+        </thead>
+        <tbody id="models-tbody">
+          <tr><td colspan="7" style="text-align:center;color:var(--muted);justify-content:center;">尚未添加模型，请先导入 Cookie 后点击「🔄 获取并选择模型」勾选要添加的模型</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="preview-box">
+      <div class="preview-head">
+        <span id="models-preview-title">模板预览（/v1/models 与 /v1beta/models 将按此清单返回）</span>
+        <span style="display:flex;gap:6px;">
+          <button class="secondary" onclick="toggleExpandedPreview()" id="toggle-expanded-btn" style="padding:2px 8px;font-size:11px;">查看全部展开 ID</button>
+          <button class="secondary" onclick="copyModelSummary()" style="padding:2px 8px;font-size:11px;">复制摘要</button>
+          <button class="secondary" onclick="copyExpandedModels()" style="padding:2px 8px;font-size:11px;">复制全部 ID</button>
+        </span>
+      </div>
+      <div class="preview-text" id="models-preview-text">—</div>
+      <div class="preview-text" id="models-expanded-text" style="display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);font-size:11.5px;color:var(--muted);"></div>
+    </div>
+  </div>
+
+  <div id="model-picker-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div style="font-weight:600;margin-bottom:4px;">选择要添加的上游模型</div>
+        <div id="model-picker-summary" style="color:var(--muted);font-size:12px;">正在从上游获取...</div>
+      </div>
+      <div class="modal-tools">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input type="text" id="model-picker-search" placeholder="搜索模型 ID 或名称…" style="flex:1;min-width:180px;padding:6px 10px;font-size:12px;" oninput="renderModelPickerList()">
+          <button type="button" class="secondary" onclick="pickerSelectPreset('recommended')" style="padding:4px 9px;font-size:11.5px;">推荐(文本+生图)</button>
+          <button type="button" class="secondary" onclick="pickerSelectPreset('visible')" style="padding:4px 9px;font-size:11.5px;">全选当前筛选</button>
+          <button type="button" class="secondary" onclick="pickerSelectPreset('none')" style="padding:4px 9px;font-size:11.5px;">全不选</button>
+        </div>
+        <div id="model-picker-cats" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+      </div>
+      <div class="modal-body" id="model-picker-list"></div>
+      <div class="modal-foot">
+        <span id="model-picker-count" style="margin-right:auto;font-size:12px;color:var(--muted);font-family:ui-monospace,monospace;">已选 0 个</span>
+        <span style="font-size:11.5px;color:var(--muted);">新模型将按当前模板自动初始化</span>
+        <button type="button" class="secondary" onclick="closeModelPicker()">取消</button>
+        <button type="button" id="model-picker-confirm-btn" onclick="confirmAddSelectedModels()">确认添加</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>
+      <span>04 // 最近报错日志</span>
       <span style="display:flex;align-items:center;gap:8px;">
         <span class="pill gray" id="errlog-count">0 条</span>
         <button class="secondary" onclick="clearErrorLogs()" style="padding:4px 10px;font-size:11.5px;">清空日志</button>
@@ -1660,6 +1837,11 @@ async function refreshStatus() {
       badge.textContent = 'NO COOKIE';
     }
     renderRecentErrors(data.recentErrors || []);
+    updateModelsAccountDropdown(accs);
+    if (data.modelsMeta && data.modelsMeta.updatedAt !== window.__LAST_MODELS_TS__) {
+      window.__LAST_MODELS_TS__ = data.modelsMeta.updatedAt;
+      loadModelsCatalog();
+    }
 
     const tbody = document.getElementById('accounts-tbody');
     if (accs.length === 0) {
@@ -1914,6 +2096,662 @@ async function removeAcc(accountId) {
   refreshStatus();
 }
 
+// ── 模型列表与模板配置 ───────────────────────────────────────────────────────
+const THINKING_LEVEL_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+const MODEL_CAT_LABELS = {
+  all: '全部',
+  enabled: '已启用',
+  text: '文本',
+  image: '生图',
+  audio: '音频',
+  music: '音乐',
+  live: 'Live',
+  agent: 'Agent',
+  other: '其他',
+};
+let MODEL_STATE = {
+  updatedAt: null,
+  rawModels: [],
+  templates: {
+    antiCensorEnabled: true,
+    antiCensorPrefix: '防外审截断-',
+    includeBaseModel: true,
+    defaultThinkingLevels: THINKING_LEVEL_ORDER.slice(),
+  },
+  modelConfigs: {},
+  expandedModels: [],
+  newModelIds: [],
+  summaryText: '',
+};
+let MODEL_FILTER_CAT = 'all';
+let SHOW_EXPANDED_PREVIEW = false;
+
+function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtTokens(n) {
+  if (!n || typeof n !== 'number') return '-';
+  if (n >= 1048576) return Math.round(n / 1048576 * 10) / 10 + 'M';
+  if (n >= 1024) return Math.round(n / 1024) + 'K';
+  return String(n);
+}
+
+function showSavePill(text, cls) {
+  const el = document.getElementById('models-save-pill');
+  if (!el) return;
+  if (!text) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = 'inline-flex';
+  el.className = 'pill ' + (cls || 'gray');
+  el.textContent = text;
+}
+
+function updateModelsAccountDropdown(accs) {
+  const sel = document.getElementById('models-fetch-account');
+  if (!sel) return;
+  const cur = sel.value;
+  let html = '<option value="">自动选择账号</option>';
+  for (let i = 0; i < accs.length; i += 1) {
+    const a = accs[i];
+    const label = (a.email || a.accountId) + ' (u/' + (a.authUser || 0) + ')';
+    html += '<option value="' + escHtml(a.accountId) + '">' + escHtml(label) + '</option>';
+  }
+  sel.innerHTML = html;
+  if (cur && accs.some(function (a) { return a.accountId === cur; })) {
+    sel.value = cur;
+  }
+}
+
+function countModelVariants(model, cfg) {
+  if (!cfg || !cfg.enabled) return 0;
+  const baseCount = cfg.includeBase !== false ? 1 : 0;
+  const lvlCount = Array.isArray(cfg.thinkingLevels) ? cfg.thinkingLevels.length : 0;
+  const perMode = baseCount + lvlCount;
+  if (perMode === 0) return 0;
+  const prefix = (MODEL_STATE.templates && MODEL_STATE.templates.antiCensorPrefix) || '防外审截断-';
+  const wrap = cfg.antiCensor && model.antiCensorEligible && prefix ? 2 : 1;
+  return perMode * wrap;
+}
+
+function renderTemplateControls() {
+  const tpl = MODEL_STATE.templates || {};
+  const antiChk = document.getElementById('tpl-anticensor-enabled');
+  const antiInp = document.getElementById('tpl-anticensor-prefix');
+  const baseChk = document.getElementById('tpl-include-base');
+  if (antiChk) antiChk.checked = tpl.antiCensorEnabled !== false;
+  if (antiInp && document.activeElement !== antiInp) {
+    antiInp.value = typeof tpl.antiCensorPrefix === 'string' ? tpl.antiCensorPrefix : '防外审截断-';
+  }
+  if (baseChk) baseChk.checked = tpl.includeBaseModel !== false;
+
+  const group = document.getElementById('tpl-levels-group');
+  if (!group) return;
+  const activeLevels = Array.isArray(tpl.defaultThinkingLevels) ? tpl.defaultThinkingLevels : [];
+  let html = '';
+  for (let i = 0; i < THINKING_LEVEL_ORDER.length; i += 1) {
+    const lvl = THINKING_LEVEL_ORDER[i];
+    const checked = activeLevels.indexOf(lvl) !== -1;
+    html += '<label class="lvl-chip ' + (checked ? 'checked' : 'supported') + '">'
+      + '<input type="checkbox" data-tpl-level="' + lvl + '"' + (checked ? ' checked' : '') + '>'
+      + lvl
+      + '</label>';
+  }
+  group.innerHTML = html;
+}
+
+function renderModelCatTabs() {
+  const wrap = document.getElementById('model-cat-tabs');
+  if (!wrap) return;
+  const raw = MODEL_STATE.rawModels || [];
+  const cfgs = MODEL_STATE.modelConfigs || {};
+  const counts = { all: raw.length, enabled: 0 };
+  for (let i = 0; i < raw.length; i += 1) {
+    const m = raw[i];
+    if (cfgs[m.id] && cfgs[m.id].enabled) counts.enabled += 1;
+    counts[m.category] = (counts[m.category] || 0) + 1;
+  }
+  const order = ['all', 'enabled', 'text', 'image', 'audio', 'music', 'live', 'agent', 'other'];
+  let html = '';
+  for (let i = 0; i < order.length; i += 1) {
+    const cat = order[i];
+    if (cat !== 'all' && cat !== 'enabled' && !counts[cat]) continue;
+    const active = MODEL_FILTER_CAT === cat;
+    html += '<button type="button" class="cat-btn' + (active ? ' active' : '') + '" data-cat="' + cat + '">'
+      + escHtml(MODEL_CAT_LABELS[cat] || cat) + ' (' + (counts[cat] || 0) + ')'
+      + '</button>';
+  }
+  wrap.innerHTML = html;
+}
+
+function renderModelSummaryAndStats() {
+  const raw = MODEL_STATE.rawModels || [];
+  const cfgs = MODEL_STATE.modelConfigs || {};
+  const expanded = MODEL_STATE.expandedModels || [];
+  const enabledCount = raw.filter(function (m) { return cfgs[m.id] && cfgs[m.id].enabled; }).length;
+  const newCount = (MODEL_STATE.newModelIds || []).length;
+  const summary = MODEL_STATE.summaryText || '';
+
+  const statPill = document.getElementById('models-stat-pill');
+  if (statPill) {
+    if (raw.length === 0) {
+      statPill.className = 'pill amber';
+      statPill.textContent = '尚未添加';
+    } else {
+      statPill.className = 'pill green';
+      const ts = MODEL_STATE.updatedAt ? (' · ' + fmtErrTime(MODEL_STATE.updatedAt)) : '';
+      const newTxt = newCount > 0 ? (' · 新+' + newCount) : '';
+      statPill.textContent = '已添加 ' + raw.length + ' · 启用 ' + enabledCount + ' · 展开 ' + expanded.length + newTxt + ts;
+    }
+  }
+
+  const topBox = document.getElementById('models-summary-box');
+  if (topBox) {
+    topBox.textContent = summary || (raw.length > 0 ? '当前未启用任何模型，请在下方勾选' : '尚未添加模型，请先导入 Cookie 后点击「获取并选择模型」');
+  }
+
+  const prevText = document.getElementById('models-preview-text');
+  if (prevText) {
+    prevText.textContent = summary || '—';
+  }
+  const prevTitle = document.getElementById('models-preview-title');
+  if (prevTitle) {
+    prevTitle.textContent = '模板预览（已启用 ' + enabledCount + ' 个基础模型 → 展开 ' + expanded.length + ' 个 API 模型 ID）';
+  }
+  const expEl = document.getElementById('models-expanded-text');
+  if (expEl) {
+    expEl.style.display = SHOW_EXPANDED_PREVIEW ? 'block' : 'none';
+    expEl.textContent = expanded.length > 0 ? expanded.map(function (x) { return x.id; }).join('\\n') : '（空）';
+  }
+  const togBtn = document.getElementById('toggle-expanded-btn');
+  if (togBtn) {
+    togBtn.textContent = SHOW_EXPANDED_PREVIEW ? '收起展开 ID' : ('查看全部展开 ID (' + expanded.length + ')');
+  }
+}
+
+function renderModelTable() {
+  renderModelCatTabs();
+  const tbody = document.getElementById('models-tbody');
+  if (!tbody) return;
+  const raw = MODEL_STATE.rawModels || [];
+  if (raw.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);justify-content:center;">尚未添加模型，请先导入 Cookie 后点击「🔄 获取并选择模型」勾选要添加的模型</td></tr>';
+    return;
+  }
+  const cfgs = MODEL_STATE.modelConfigs || {};
+  const newSet = new Set(MODEL_STATE.newModelIds || []);
+  const q = ((document.getElementById('model-search-input') || {}).value || '').trim().toLowerCase();
+
+  const filtered = raw.filter(function (m) {
+    const cfg = cfgs[m.id] || {};
+    if (MODEL_FILTER_CAT === 'enabled' && !cfg.enabled) return false;
+    if (MODEL_FILTER_CAT !== 'all' && MODEL_FILTER_CAT !== 'enabled' && m.category !== MODEL_FILTER_CAT) return false;
+    if (q) {
+      const hay = (m.id + ' ' + (m.displayName || '') + ' ' + (m.description || '')).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);justify-content:center;">无匹配模型</td></tr>';
+    return;
+  }
+
+  let html = '';
+  for (let i = 0; i < filtered.length; i += 1) {
+    const m = filtered[i];
+    const cfg = cfgs[m.id] || { enabled: false, includeBase: true, antiCensor: false, thinkingLevels: [] };
+    const supportedLevels = (m.thinking && Array.isArray(m.thinking.supportedLevels)) ? m.thinking.supportedLevels : [];
+    const activeLevels = Array.isArray(cfg.thinkingLevels) ? cfg.thinkingLevels : [];
+    const isNew = newSet.has(m.id);
+    const catLabel = MODEL_CAT_LABELS[m.category] || m.category;
+    const mid = escHtml(m.id);
+
+    let lvlHtml = '<div class="lvl-group">';
+    for (let j = 0; j < THINKING_LEVEL_ORDER.length; j += 1) {
+      const lvl = THINKING_LEVEL_ORDER[j];
+      const isSup = supportedLevels.indexOf(lvl) !== -1;
+      const isChk = activeLevels.indexOf(lvl) !== -1;
+      const cls = 'lvl-chip ' + (isChk ? 'checked' : (isSup ? 'supported' : 'unsupported'));
+      const title = isSup ? ('上游支持 ' + lvl) : ('上游未声明支持 ' + lvl + '（可手动强制勾选）');
+      const shortLbl = lvl === 'minimal' ? 'min' : (lvl === 'medium' ? 'med' : lvl);
+      lvlHtml += '<label class="' + cls + '" title="' + escHtml(title) + '">'
+        + '<input type="checkbox" data-model-id="' + mid + '" data-field="level" data-level="' + lvl + '"' + (isChk ? ' checked' : '') + '>'
+        + (isSup ? '<span class="lvl-dot"></span>' : '')
+        + shortLbl
+        + '</label>';
+    }
+    lvlHtml += '</div>';
+
+    const antiTitle = m.antiCensorEligible
+      ? '为该模型及所选思考强度额外生成带防外审截断前缀的变体'
+      : '生图/音频/Live 等非文本模型不适用防外审截断包装';
+    const variants = countModelVariants(m, cfg);
+
+    html += '<tr class="' + (cfg.enabled ? '' : 'model-disabled') + '">'
+      + '<td data-label="启用"><input type="checkbox" data-model-id="' + mid + '" data-field="enabled"' + (cfg.enabled ? ' checked' : '') + ' style="width:auto;margin:0;cursor:pointer;"></td>'
+      + '<td data-label="模型 ID">'
+        + '<div class="model-name-cell">'
+          + '<div><code style="font-weight:600;">' + mid + '</code>'
+          + (isNew ? ' <span class="pill green" style="padding:0 5px;font-size:10px;">NEW</span>' : '')
+          + '</div>'
+          + '<div class="model-meta-line">'
+            + '<span>' + escHtml(m.displayName || '') + '</span>'
+            + '<span class="pill gray" style="padding:0 5px;font-size:10px;">' + escHtml(catLabel) + '</span>'
+            + '<span>' + fmtTokens(m.inputTokenLimit) + '/' + fmtTokens(m.outputTokenLimit) + '</span>'
+            + (m.thinking && m.thinking.defaultLevel ? '<span>默认思考:' + escHtml(m.thinking.defaultLevel) + '</span>' : '')
+            + (!m.supportsGenerateContent ? '<span class="pill amber" style="padding:0 5px;font-size:10px;">非 generateContent</span>' : '')
+          + '</div>'
+        + '</div>'
+      + '</td>'
+      + '<td data-label="基础名"><input type="checkbox" data-model-id="' + mid + '" data-field="includeBase"' + (cfg.includeBase !== false ? ' checked' : '') + ' style="width:auto;margin:0;cursor:pointer;"></td>'
+      + '<td data-label="防外审截断" title="' + escHtml(antiTitle) + '">'
+        + '<input type="checkbox" data-model-id="' + mid + '" data-field="antiCensor"'
+        + (cfg.antiCensor && m.antiCensorEligible ? ' checked' : '')
+        + (m.antiCensorEligible ? '' : ' disabled')
+        + ' style="width:auto;margin:0;cursor:' + (m.antiCensorEligible ? 'pointer' : 'not-allowed') + ';">'
+      + '</td>'
+      + '<td data-label="思考强度">' + lvlHtml + '</td>'
+      + '<td data-label="展开数"><span class="pill ' + (variants > 0 ? 'green' : 'gray') + '" style="padding:1px 6px;font-size:11px;">×' + variants + '</span></td>'
+      + '<td data-label="操作"><button type="button" class="danger" data-action="remove-model" data-model-id="' + mid + '">移除</button></td>'
+      + '</tr>';
+  }
+  tbody.innerHTML = html;
+}
+
+function applyModelState(data) {
+  MODEL_STATE = {
+    updatedAt: data.updatedAt || null,
+    rawModels: Array.isArray(data.rawModels) ? data.rawModels : [],
+    templates: data.templates || MODEL_STATE.templates,
+    modelConfigs: data.modelConfigs || {},
+    expandedModels: Array.isArray(data.expandedModels) ? data.expandedModels : [],
+    newModelIds: Array.isArray(data.newModelIds) ? data.newModelIds : [],
+    summaryText: data.summaryText || '',
+  };
+  window.__LAST_MODELS_TS__ = MODEL_STATE.updatedAt;
+  renderTemplateControls();
+  renderModelSummaryAndStats();
+  renderModelTable();
+}
+
+async function loadModelsCatalog() {
+  try {
+    const res = await fetch('/api/models');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.ok) {
+      applyModelState(data);
+    }
+  } catch (e) {}
+}
+
+async function saveModelsConfig(payload) {
+  showSavePill('保存中…', 'amber');
+  try {
+    const res = await fetch('/api/models/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.ok) {
+      showSavePill('保存失败', 'err');
+      alert('保存模型配置失败: ' + (data.error || '未知错误'));
+      return;
+    }
+    applyModelState(data);
+    showSavePill('已保存', 'green');
+    setTimeout(function () { showSavePill(''); }, 1600);
+  } catch (e) {
+    showSavePill('保存失败', 'err');
+    alert('保存模型配置失败: ' + e.message);
+  }
+}
+
+function onTemplateFieldChange() {
+  const antiChk = document.getElementById('tpl-anticensor-enabled');
+  const antiInp = document.getElementById('tpl-anticensor-prefix');
+  const baseChk = document.getElementById('tpl-include-base');
+  const levels = [];
+  const lvlInputs = document.querySelectorAll('#tpl-levels-group input[data-tpl-level]');
+  for (let i = 0; i < lvlInputs.length; i += 1) {
+    if (lvlInputs[i].checked) levels.push(lvlInputs[i].getAttribute('data-tpl-level'));
+  }
+  saveModelsConfig({
+    templates: {
+      antiCensorEnabled: !!(antiChk && antiChk.checked),
+      antiCensorPrefix: antiInp ? antiInp.value.trim() : '防外审截断-',
+      includeBaseModel: !!(baseChk && baseChk.checked),
+      defaultThinkingLevels: levels,
+    },
+  });
+}
+
+async function applyModelPreset(mode) {
+  if (mode === 'clear' && !confirm('确定要清空所有已启用的模型吗？')) return;
+  await saveModelsConfig({ applyTemplateTo: mode });
+}
+
+let MODEL_PICKER = {
+  models: [],
+  existingSet: new Set(),
+  selectedSet: new Set(),
+  filterCat: 'all',
+  accountId: null,
+  authUser: null,
+};
+
+function renderModelPickerCats() {
+  const wrap = document.getElementById('model-picker-cats');
+  if (!wrap) return;
+  const models = MODEL_PICKER.models || [];
+  const counts = { all: models.length, missing: 0 };
+  for (let i = 0; i < models.length; i += 1) {
+    const m = models[i];
+    if (!MODEL_PICKER.existingSet.has(m.id)) counts.missing += 1;
+    counts[m.category] = (counts[m.category] || 0) + 1;
+  }
+  const labels = Object.assign({ missing: '未添加' }, MODEL_CAT_LABELS);
+  const order = ['all', 'missing', 'text', 'image', 'audio', 'music', 'live', 'agent', 'other'];
+  let html = '';
+  for (let i = 0; i < order.length; i += 1) {
+    const cat = order[i];
+    if (cat !== 'all' && cat !== 'missing' && !counts[cat]) continue;
+    const active = MODEL_PICKER.filterCat === cat;
+    html += '<button type="button" class="cat-btn' + (active ? ' active' : '') + '" data-picker-cat="' + cat + '">'
+      + escHtml(labels[cat] || cat) + ' (' + (counts[cat] || 0) + ')'
+      + '</button>';
+  }
+  wrap.innerHTML = html;
+}
+
+function getFilteredPickerModels() {
+  const q = ((document.getElementById('model-picker-search') || {}).value || '').trim().toLowerCase();
+  return (MODEL_PICKER.models || []).filter(function (m) {
+    if (MODEL_PICKER.filterCat === 'missing' && MODEL_PICKER.existingSet.has(m.id)) return false;
+    if (MODEL_PICKER.filterCat !== 'all' && MODEL_PICKER.filterCat !== 'missing' && m.category !== MODEL_PICKER.filterCat) return false;
+    if (q) {
+      const hay = (m.id + ' ' + (m.displayName || '') + ' ' + (m.description || '')).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+}
+
+function updatePickerCount() {
+  const n = MODEL_PICKER.selectedSet.size;
+  const cntEl = document.getElementById('model-picker-count');
+  if (cntEl) cntEl.textContent = '已选 ' + n + ' 个';
+  const btn = document.getElementById('model-picker-confirm-btn');
+  if (btn) btn.textContent = n > 0 ? ('确认添加 (' + n + ')') : '确认添加';
+}
+
+function renderModelPickerList() {
+  renderModelPickerCats();
+  updatePickerCount();
+  const listEl = document.getElementById('model-picker-list');
+  if (!listEl) return;
+  const filtered = getFilteredPickerModels();
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div style="padding:18px 0;text-align:center;color:var(--muted);font-size:12.5px;">无匹配模型</div>';
+    return;
+  }
+  let html = '';
+  for (let i = 0; i < filtered.length; i += 1) {
+    const m = filtered[i];
+    const mid = escHtml(m.id);
+    const isAdded = MODEL_PICKER.existingSet.has(m.id);
+    const isChecked = MODEL_PICKER.selectedSet.has(m.id);
+    const catLabel = MODEL_CAT_LABELS[m.category] || m.category;
+    const levels = (m.thinking && Array.isArray(m.thinking.supportedLevels)) ? m.thinking.supportedLevels : [];
+    html += '<label class="import-row">'
+      + '<input type="checkbox" data-picker-model="' + mid + '"' + (isChecked ? ' checked' : '') + '>'
+      + '<div class="picker-row-info">'
+        + '<div><code style="font-weight:600;">' + mid + '</code>'
+        + (isAdded ? ' <span class="pill gray" style="padding:0 5px;font-size:10px;">已添加</span>' : '')
+        + (!m.supportsGenerateContent ? ' <span class="pill amber" style="padding:0 5px;font-size:10px;">非 generateContent</span>' : '')
+        + '</div>'
+        + '<div class="picker-row-sub">'
+          + '<span>' + escHtml(m.displayName || '') + '</span>'
+          + '<span class="pill gray" style="padding:0 5px;font-size:10px;">' + escHtml(catLabel) + '</span>'
+          + '<span>' + fmtTokens(m.inputTokenLimit) + '/' + fmtTokens(m.outputTokenLimit) + '</span>'
+          + (levels.length ? '<span>思考: ' + escHtml(levels.join('/')) + '</span>' : '')
+        + '</div>'
+      + '</div>'
+      + '</label>';
+  }
+  listEl.innerHTML = html;
+}
+
+function pickerSelectPreset(mode) {
+  if (mode === 'none') {
+    MODEL_PICKER.selectedSet.clear();
+  } else if (mode === 'visible') {
+    const visible = getFilteredPickerModels();
+    for (let i = 0; i < visible.length; i += 1) {
+      MODEL_PICKER.selectedSet.add(visible[i].id);
+    }
+  } else if (mode === 'recommended') {
+    const all = MODEL_PICKER.models || [];
+    for (let i = 0; i < all.length; i += 1) {
+      const m = all[i];
+      if (m.supportsGenerateContent && (m.category === 'text' || m.category === 'image')) {
+        MODEL_PICKER.selectedSet.add(m.id);
+      }
+    }
+  }
+  renderModelPickerList();
+}
+
+function closeModelPicker() {
+  const modal = document.getElementById('model-picker-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function openModelPicker() {
+  const btn = document.getElementById('models-refresh-btn');
+  const sel = document.getElementById('models-fetch-account');
+  if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
+  try {
+    const payload = {};
+    if (sel && sel.value) payload.accountId = sel.value;
+    const res = await fetch('/api/models/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.ok) {
+      alert('获取上游模型失败: ' + (data.error || '未知错误'));
+      return;
+    }
+    const existingIds = Array.isArray(data.existingIds) ? data.existingIds : [];
+    const models = Array.isArray(data.models) ? data.models : [];
+    MODEL_PICKER = {
+      models: models,
+      existingSet: new Set(existingIds),
+      selectedSet: new Set(),
+      filterCat: existingIds.length > 0 ? 'missing' : 'all',
+      accountId: data.accountId || null,
+      authUser: data.authUser != null ? data.authUser : null,
+    };
+    const missingCount = models.filter(function (m) { return !MODEL_PICKER.existingSet.has(m.id); }).length;
+    const sumEl = document.getElementById('model-picker-summary');
+    if (sumEl) {
+      sumEl.textContent = '上游共返回 ' + models.length + ' 个模型（已添加 ' + existingIds.length + ' 个，未添加 ' + missingCount + ' 个），请主动勾选要添加的模型。';
+    }
+    const searchEl = document.getElementById('model-picker-search');
+    if (searchEl) searchEl.value = '';
+    const modal = document.getElementById('model-picker-modal');
+    if (modal) modal.style.display = 'flex';
+    renderModelPickerList();
+  } catch (e) {
+    alert('获取上游模型失败: ' + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 获取并选择模型'; }
+  }
+}
+
+async function confirmAddSelectedModels() {
+  const ids = Array.from(MODEL_PICKER.selectedSet);
+  if (ids.length === 0) return alert('请至少勾选一个要添加的模型');
+  const btn = document.getElementById('model-picker-confirm-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '添加中…'; }
+  try {
+    const res = await fetch('/api/models/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modelIds: ids,
+        accountId: MODEL_PICKER.accountId || undefined,
+        authUser: MODEL_PICKER.authUser != null ? MODEL_PICKER.authUser : undefined,
+        enableSelected: true,
+      }),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.ok) {
+      alert('添加模型失败: ' + (data.error || '未知错误'));
+      return;
+    }
+    closeModelPicker();
+    applyModelState(data);
+    showSavePill('已添加 ' + data.addedCount + ' 个' + (data.updatedCount ? ('，更新 ' + data.updatedCount + ' 个') : ''), 'green');
+    setTimeout(function () { showSavePill(''); }, 2600);
+  } catch (e) {
+    alert('添加模型失败: ' + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; updatePickerCount(); }
+  }
+}
+
+async function removeConfiguredModel(modelId) {
+  if (!confirm('确定从列表中移除模型 "' + modelId + '" 吗？')) return;
+  try {
+    const res = await fetch('/api/models/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId: modelId }),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.ok) {
+      alert('移除模型失败: ' + (data.error || '未知错误'));
+      return;
+    }
+    applyModelState(data);
+    showSavePill('已移除 ' + modelId, 'green');
+    setTimeout(function () { showSavePill(''); }, 1800);
+  } catch (e) {
+    alert('移除模型失败: ' + e.message);
+  }
+}
+
+function toggleExpandedPreview() {
+  SHOW_EXPANDED_PREVIEW = !SHOW_EXPANDED_PREVIEW;
+  renderModelSummaryAndStats();
+}
+
+function copyModelSummary() {
+  const text = MODEL_STATE.summaryText || '';
+  if (!text) return alert('当前没有可复制的模型清单');
+  navigator.clipboard.writeText(text);
+  showSavePill('已复制摘要', 'green');
+  setTimeout(function () { showSavePill(''); }, 1200);
+}
+
+function copyExpandedModels() {
+  const expanded = MODEL_STATE.expandedModels || [];
+  if (expanded.length === 0) return alert('当前没有展开的模型 ID');
+  navigator.clipboard.writeText(expanded.map(function (x) { return x.id; }).join('\\n'));
+  showSavePill('已复制 ' + expanded.length + ' 个 ID', 'green');
+  setTimeout(function () { showSavePill(''); }, 1200);
+}
+
+(function bindModelEvents() {
+  const tplGroup = document.getElementById('tpl-levels-group');
+  if (tplGroup) {
+    tplGroup.addEventListener('change', function (ev) {
+      if (ev.target && ev.target.getAttribute('data-tpl-level')) {
+        onTemplateFieldChange();
+      }
+    });
+  }
+  const catTabs = document.getElementById('model-cat-tabs');
+  if (catTabs) {
+    catTabs.addEventListener('click', function (ev) {
+      const btn = ev.target && ev.target.closest('button[data-cat]');
+      if (!btn) return;
+      MODEL_FILTER_CAT = btn.getAttribute('data-cat') || 'all';
+      renderModelTable();
+    });
+  }
+  const tbody = document.getElementById('models-tbody');
+  if (tbody) {
+    tbody.addEventListener('click', function (ev) {
+      const btn = ev.target && ev.target.closest('button[data-action="remove-model"]');
+      if (!btn) return;
+      const mid = btn.getAttribute('data-model-id');
+      if (mid) removeConfiguredModel(mid);
+    });
+    tbody.addEventListener('change', function (ev) {
+      const el = ev.target;
+      if (!el || !el.getAttribute) return;
+      const modelId = el.getAttribute('data-model-id');
+      const field = el.getAttribute('data-field');
+      if (!modelId || !field) return;
+      const cur = Object.assign(
+        { enabled: false, includeBase: true, antiCensor: false, thinkingLevels: [] },
+        MODEL_STATE.modelConfigs[modelId] || {}
+      );
+      if (field === 'enabled') {
+        cur.enabled = !!el.checked;
+      } else if (field === 'includeBase') {
+        cur.includeBase = !!el.checked;
+      } else if (field === 'antiCensor') {
+        cur.antiCensor = !!el.checked;
+      } else if (field === 'level') {
+        const lvl = el.getAttribute('data-level');
+        const nextSet = new Set(Array.isArray(cur.thinkingLevels) ? cur.thinkingLevels : []);
+        if (el.checked) nextSet.add(lvl); else nextSet.delete(lvl);
+        cur.thinkingLevels = THINKING_LEVEL_ORDER.filter(function (x) { return nextSet.has(x); });
+      }
+      const patch = {};
+      patch[modelId] = cur;
+      saveModelsConfig({ modelConfigs: patch });
+    });
+  }
+  const pickerCats = document.getElementById('model-picker-cats');
+  if (pickerCats) {
+    pickerCats.addEventListener('click', function (ev) {
+      const btn = ev.target && ev.target.closest('button[data-picker-cat]');
+      if (!btn) return;
+      MODEL_PICKER.filterCat = btn.getAttribute('data-picker-cat') || 'all';
+      renderModelPickerList();
+    });
+  }
+  const pickerList = document.getElementById('model-picker-list');
+  if (pickerList) {
+    pickerList.addEventListener('change', function (ev) {
+      const el = ev.target;
+      if (!el || !el.getAttribute) return;
+      const mid = el.getAttribute('data-picker-model');
+      if (!mid) return;
+      if (el.checked) MODEL_PICKER.selectedSet.add(mid);
+      else MODEL_PICKER.selectedSet.delete(mid);
+      updatePickerCount();
+    });
+  }
+})();
+
+loadModelsCatalog();
 refreshStatus();
 setInterval(refreshStatus, 5000);
 </script>

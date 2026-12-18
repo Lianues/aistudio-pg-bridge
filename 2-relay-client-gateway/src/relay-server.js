@@ -28,6 +28,13 @@ const {
   resolveSystemProxyInfo,
   getSystemProxyInfo,
 } = require('./system-proxy');
+const {
+  LIST_MODELS_URL,
+  DEFAULT_ANTI_CENSOR_PREFIX,
+  parseListModelsResponse,
+  resolveModelsConfigPath,
+  ModelCatalogStore,
+} = require('./model-catalog');
 
 const GENERATE_CONTENT_URL =
   'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent';
@@ -54,7 +61,7 @@ const SKIP_THOUGHT_SIG_VALIDATOR_B64 = Buffer.from(
 //   - 历史 model 轮统一用 skip_thought_signature_validator 占位签名
 //   - 输出侧把 functionCall.args.display_stream 还原成正文
 // ─────────────────────────────────────────────────────────────────────────────
-const ANTI_CENSOR_PREFIX = '防外审截断-';
+const ANTI_CENSOR_PREFIX = DEFAULT_ANTI_CENSOR_PREFIX;
 const ANTI_CENSOR_TOOL = 'emit_complete_response';
 const ANTI_CENSOR_TOOLS = [
   {
@@ -78,12 +85,19 @@ const ANTI_CENSOR_TOOLS = [
   },
 ];
 
-function isAntiCensorModel(model) {
-  return String(model || '').includes(ANTI_CENSOR_PREFIX);
+function isAntiCensorModel(model, prefix = ANTI_CENSOR_PREFIX) {
+  const m = String(model || '');
+  const p = typeof prefix === 'string' && prefix ? prefix : ANTI_CENSOR_PREFIX;
+  if (m.includes(p)) return true;
+  return p !== ANTI_CENSOR_PREFIX && m.includes(ANTI_CENSOR_PREFIX);
 }
 
-function stripAntiCensorPrefix(model) {
-  return String(model || '').split(ANTI_CENSOR_PREFIX).join('').trim();
+function stripAntiCensorPrefix(model, prefix = ANTI_CENSOR_PREFIX) {
+  let out = String(model || '');
+  const p = typeof prefix === 'string' && prefix ? prefix : ANTI_CENSOR_PREFIX;
+  if (p) out = out.split(p).join('');
+  if (p !== ANTI_CENSOR_PREFIX) out = out.split(ANTI_CENSOR_PREFIX).join('');
+  return out.trim();
 }
 
 /** Flatten whatever the client sent (OpenAI messages or Gemini contents) into text + image turns. */
@@ -1895,14 +1909,26 @@ class WaaRelayClient {
     this.googleApiKey =
       options.googleApiKey || process.env.GOOGLE_API_KEY || DEFAULT_GOOGLE_API_KEY;
     this.generateContentUrl = options.generateContentUrl || GENERATE_CONTENT_URL;
+    this.listModelsUrl = options.listModelsUrl || LIST_MODELS_URL;
     this.defaultCookies = options.cookies || '';
     this.defaultAuthUser = Number(options.authUser ?? 0);
     this.defaultModel = resolveModelAlias(
       options.defaultModel || process.env.DEFAULT_MODEL || 'gemini-3.8-flash',
     );
+    const resolvedCookiesDir = resolveCookiesDir(options.cookiesDir);
     this.accountStore =
       options.accountStore ||
-      new RelayAccountStore({ storageDir: resolveCookiesDir(options.cookiesDir) });
+      new RelayAccountStore({ storageDir: resolvedCookiesDir });
+    const modelsConfigPath = resolveModelsConfigPath(
+      options.modelsConfigPath,
+      resolvedCookiesDir || this.accountStore.storageDir,
+      PROJECT_ROOT,
+    );
+    this.modelCatalog =
+      options.modelCatalog ||
+      new ModelCatalogStore({ filePath: modelsConfigPath });
+    this._lastPreviewModels = new Map();
+    this._lastPreviewMeta = null;
     // Fill missing `email` / `gaiaId` labels in the background (never blocks boot).
     if (this.accountStore && typeof this.accountStore.backfillIdentities === 'function') {
       setTimeout(() => {
@@ -2041,9 +2067,204 @@ class WaaRelayClient {
     return probeAiStudioSession(cookieHeader);
   }
 
+  isAntiCensor(model) {
+    const prefix = this.modelCatalog ? this.modelCatalog.getAntiCensorPrefix() : ANTI_CENSOR_PREFIX;
+    return isAntiCensorModel(model, prefix);
+  }
+
+  stripAntiCensor(model) {
+    const prefix = this.modelCatalog ? this.modelCatalog.getAntiCensorPrefix() : ANTI_CENSOR_PREFIX;
+    return stripAntiCensorPrefix(model, prefix);
+  }
+
+  /**
+   * Fetch available models from Google AI Studio `MakerSuiteService/ListModels`
+   * in preview mode (does NOT mutate `this.modelCatalog` until the user picks models).
+   */
+  async previewUpstreamModels({
+    cookies,
+    authUser,
+    accountId,
+    allowFallback = true,
+  } = {}) {
+    const candidates = [];
+    const store = this.accountStore;
+    if (cookies) {
+      candidates.push({
+        cookies,
+        authUser: authUser ?? this.defaultAuthUser,
+        accountId: accountId || null,
+      });
+    } else if (accountId && store && store.accounts.has(accountId)) {
+      const entry = store.accounts.get(accountId);
+      candidates.push({
+        cookies: entry.cookies,
+        authUser: entry.authUser ?? 0,
+        accountId: entry.accountId,
+      });
+    }
+    if (allowFallback && store && store.accounts.size > 0) {
+      const seenIds = new Set(candidates.map((c) => c.accountId).filter(Boolean));
+      const list = Array.from(store.accounts.values()).sort((a, b) => {
+        const aScore = !a.disabled && a.status === 'ready' ? 0 : !a.disabled ? 1 : 2;
+        const bScore = !b.disabled && b.status === 'ready' ? 0 : !b.disabled ? 1 : 2;
+        return aScore - bScore;
+      });
+      for (const entry of list) {
+        if (!entry || !entry.cookies || seenIds.has(entry.accountId)) continue;
+        if (entry.disabled || entry.expiredAt) continue;
+        candidates.push({
+          cookies: entry.cookies,
+          authUser: entry.authUser ?? 0,
+          accountId: entry.accountId,
+        });
+        seenIds.add(entry.accountId);
+      }
+    }
+    if (candidates.length === 0) {
+      const err = new Error('暂无可用账号 Cookie，请先在面板导入 Cookie 后再获取模型列表');
+      err.httpStatus = 400;
+      throw err;
+    }
+
+    let lastError = null;
+    for (const candidate of candidates) {
+      let curCookies = candidate.cookies;
+      const curAuthUser = candidate.authUser ?? 0;
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const min = extractMinimalCookies(curCookies);
+        if (min.map.size === 0) {
+          lastError = new Error('账号 Cookie 为空或无效');
+          break;
+        }
+        const authorization = buildAuthorization(min.map, this.origin);
+        const headers = {
+          accept: '*/*',
+          'content-type': 'application/json+protobuf',
+          cookie: toCookieHeader(min.map),
+          origin: this.origin,
+          referer: `${this.origin}/`,
+          'user-agent': this.userAgent,
+          'x-goog-api-key': this.googleApiKey,
+          'x-goog-authuser': String(curAuthUser),
+          'x-user-agent': 'grpc-web-javascript/0.1',
+        };
+        if (authorization) headers.authorization = authorization;
+
+        let res;
+        try {
+          res = await fetchWithSystemProxyFallback(this.listModelsUrl, {
+            method: 'POST',
+            headers,
+            body: '[]',
+          });
+        } catch (err) {
+          lastError = new Error(`ListModels 网络请求失败: ${err && err.message ? err.message : err}`);
+          lastError.httpStatus = 502;
+          break;
+        }
+
+        const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+        if (setCookies.length > 0) {
+          const map = new Map(min.map);
+          if (applySetCookies(map, setCookies).length > 0) {
+            curCookies = toCookieHeader(map);
+            this.updateStoredCookies(candidate.cookies, curAuthUser, curCookies);
+          }
+        }
+
+        if ((res.status === 401 || res.status === 403) && attempt === 0) {
+          const rotated = await this.rotateAccountCookies(curCookies, curAuthUser);
+          if (rotated) {
+            curCookies = rotated;
+            continue;
+          }
+          lastError = new Error(`ListModels 鉴权失败 (HTTP ${res.status})，请检查 Cookie 是否有效`);
+          lastError.httpStatus = res.status;
+          break;
+        }
+
+        if (!res.ok) {
+          const rawText = await res.text().catch(() => '');
+          const upErr = extractUpstreamError(rawText);
+          const msg = upErr ? upErr[1] : rawText.slice(0, 300);
+          lastError = new Error(`ListModels 上游返回 HTTP ${res.status}: ${msg || 'unknown error'}`);
+          lastError.httpStatus = res.status;
+          break;
+        }
+
+        const rawText = await res.text();
+        let parsedJson;
+        try {
+          parsedJson = JSON.parse(rawText);
+        } catch (err) {
+          lastError = new Error(`ListModels 响应 JSON 解析失败: ${err.message}`);
+          lastError.httpStatus = 502;
+          break;
+        }
+
+        const models = parseListModelsResponse(parsedJson);
+        if (models.length === 0) {
+          lastError = new Error('ListModels 返回成功，但未提取到任何模型');
+          lastError.httpStatus = 502;
+          break;
+        }
+
+        this._lastPreviewModels = new Map(models.map((m) => [m.id, m]));
+        this._lastPreviewMeta = {
+          accountId: candidate.accountId,
+          authUser: curAuthUser,
+          fetchedAt: Date.now(),
+        };
+        const existingIds = this.modelCatalog
+          ? this.modelCatalog.rawModels.map((m) => m.id)
+          : [];
+
+        return {
+          fetchedCount: models.length,
+          models,
+          existingIds,
+          accountId: candidate.accountId,
+          authUser: curAuthUser,
+        };
+      }
+    }
+
+    throw lastError || new Error('获取上游模型列表失败');
+  }
+
+  /**
+   * Fetch available models from Google AI Studio `MakerSuiteService/ListModels`
+   * and immediately merge all of them into `this.modelCatalog`.
+   */
+  async fetchUpstreamModels({
+    cookies,
+    authUser,
+    accountId,
+    autoApplyIfEmpty = true,
+    allowFallback = true,
+  } = {}) {
+    const preview = await this.previewUpstreamModels({
+      cookies,
+      authUser,
+      accountId,
+      allowFallback,
+    });
+    const stats = this.modelCatalog.updateFromUpstream(preview.models, {
+      accountId: preview.accountId,
+      authUser: preview.authUser,
+      autoApplyIfEmpty,
+    });
+    return {
+      ...stats,
+      state: this.modelCatalog.getState(),
+    };
+  }
+
   async openGenerateStream(params, retryState = null) {
-    if (params && isAntiCensorModel(params.model)) {
-      const baseModel = stripAntiCensorPrefix(params.model);
+    if (params && this.isAntiCensor(params.model)) {
+      const baseModel = this.stripAntiCensor(params.model);
       const hasPayload =
         params.payload && (Array.isArray(params.payload.messages) || Array.isArray(params.payload.contents));
       const wrappedContents = hasPayload
@@ -2405,7 +2626,7 @@ class WaaRelayClient {
   }
 
   async callGenerateContent(params) {
-    const wrapMode = isAntiCensorModel(params && params.model);
+    const wrapMode = this.isAntiCensor(params && params.model);
     const { res, proofPkg, targetModel, tRpc0 } = await this.openGenerateStream(params);
     const rawText = await res.text();
     const rpcMs = Date.now() - tRpc0;
@@ -2439,7 +2660,7 @@ class WaaRelayClient {
   }
 
   async streamGenerateContent(params, onDelta) {
-    const wrapMode = isAntiCensorModel(params && params.model);
+    const wrapMode = this.isAntiCensor(params && params.model);
     const { res, proofPkg, targetModel, tRpc0 } = await this.openGenerateStream(params);
     let rawAll = '';
     const parser = new IncrementalJspbFrameParser((frame) => {
@@ -2844,6 +3065,7 @@ function createRelayServer(options = {}) {
           cookiesDir: store.storageDir || null,
           cookieFiles: store.cookieStore ? store.cookieStore.count() : 0,
           recentErrors: typeof store.getRecentErrors === 'function' ? store.getRecentErrors(30) : [],
+          modelsMeta: relayClient.modelCatalog ? relayClient.modelCatalog.getMeta() : null,
         });
       }
 
@@ -3048,52 +3270,148 @@ function createRelayServer(options = {}) {
         }
       }
 
-      const SUPPORTED_MODELS = [
-        { id: 'gemini-4-argon', displayName: 'Gemini 4 Argon' },
-        { id: 'gemini-4-argon-high', displayName: 'Gemini 4 Argon (High Thinking)' },
-        { id: 'gemini-4-argon-low', displayName: 'Gemini 4 Argon (Low Thinking)' },
-        { id: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' },
-        { id: 'gemini-4-carbon-high', displayName: 'Gemini 4 Carbon (High Thinking)' },
-        { id: 'gemini-4-carbon-medium', displayName: 'Gemini 4 Carbon (Medium Thinking)' },
-        { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low Thinking)' },
-        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
-        { id: 'gemini-4-neon-xhigh', displayName: 'Gemini 4 Neon (X-High Thinking)' },
-        { id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High Thinking)' },
-        { id: 'gemini-4-neon-medium', displayName: 'Gemini 4 Neon (Medium Thinking)' },
-        { id: 'gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low Thinking)' },
-        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' },
-        { id: 'gemini-4-hydrogen-xhigh', displayName: 'Gemini 4 Hydrogen (X-High Thinking)' },
-        { id: 'gemini-4-hydrogen-high', displayName: 'Gemini 4 Hydrogen (High Thinking)' },
-        { id: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium Thinking)' },
-        { id: 'gemini-4-hydrogen-low', displayName: 'Gemini 4 Hydrogen (Low Thinking)' },
-        { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' },
-        { id: 'gemini-3.8-flash-high', displayName: 'Gemini 3.8 Flash (High Thinking)' },
-        { id: 'gemini-3.8-flash-low', displayName: 'Gemini 3.8 Flash (Low Thinking)' },
-        { id: 'gemini-3.6-flash', displayName: 'Gemini 3.6 Flash' },
-        { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite' },
-        { id: 'gemini-3.5-flash-lite-high', displayName: 'Gemini 3.5 Flash Lite (High Thinking)' },
-        { id: 'gemini-3.5-flash-lite-low', displayName: 'Gemini 3.5 Flash Lite (Low Thinking)' },
-        { id: 'gemini-3.1-pro-preview', displayName: 'Gemini 3.1 Pro Preview' },
-        { id: 'gemini-3.1-pro-preview-high', displayName: 'Gemini 3.1 Pro Preview (High Thinking)' },
-        { id: 'gemini-3.1-pro-preview-low', displayName: 'Gemini 3.1 Pro Preview (Low Thinking)' },
-        { id: 'gemini-nano-banana-2.1', displayName: 'Nano Banana 2.1' },
-        { id: 'gemini-3.1-flash-image', displayName: 'Nano Banana 2 (Gemini 3.1 Flash Image)' },
-        { id: 'gemini-3.1-flash-lite-image', displayName: 'Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)' },
-        { id: 'gemini-3-pro-image', displayName: 'Nano Banana Pro (Gemini 3 Pro Image)' },
-      ];
-      // 防外审截断：为每个文本模型追加一个包装模式（单工具连续 tool-call 包装）
-      for (const m of SUPPORTED_MODELS.slice()) {
-        if (m.id.includes('-image') || m.id.includes('nano-banana')) continue;
-        SUPPORTED_MODELS.push({
-          id: `${ANTI_CENSOR_PREFIX}${m.id}`,
-          displayName: `(防外审截断-)${m.displayName}`,
+      if (req.method === 'GET' && pathname === '/api/models') {
+        if (!isPanelAuthenticated(req, url, apiKey)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized: 请先使用 API Key 登录面板' });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          ...relayClient.modelCatalog.getState(),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/models/preview') {
+        if (!isPanelAuthenticated(req, url, apiKey)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized: 请先使用 API Key 登录面板' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const preview = await relayClient.previewUpstreamModels({
+            accountId: body.accountId || undefined,
+            cookies: body.cookies || undefined,
+            authUser: body.authUser,
+            allowFallback: body.accountId ? false : true,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            ...preview,
+          });
+        } catch (err) {
+          return sendJson(res, err.httpStatus || 502, {
+            ok: false,
+            error: err && err.message ? err.message : '获取上游模型列表失败',
+          });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/models/add') {
+        if (!isPanelAuthenticated(req, url, apiKey)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized: 请先使用 API Key 登录面板' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        let selectedModels = [];
+        if (Array.isArray(body.models) && body.models.length > 0) {
+          selectedModels = body.models;
+        } else if (Array.isArray(body.modelIds) && body.modelIds.length > 0) {
+          for (const rawId of body.modelIds) {
+            const id = String(rawId || '').replace(/^models\//i, '').trim();
+            if (!id) continue;
+            const cached = relayClient._lastPreviewModels.get(id);
+            if (cached) selectedModels.push(cached);
+          }
+        }
+        if (selectedModels.length === 0) {
+          return sendJson(res, 400, { ok: false, error: '请至少选择一个要添加的模型（或先重新拉取上游列表）' });
+        }
+        const meta = relayClient._lastPreviewMeta || {};
+        const stats = relayClient.modelCatalog.addSelectedModels(selectedModels, {
+          accountId: body.accountId || meta.accountId || null,
+          authUser: body.authUser ?? meta.authUser ?? null,
+          enableSelected: body.enableSelected !== false,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          ...stats,
+          ...relayClient.modelCatalog.getState(),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/models/remove') {
+        if (!isPanelAuthenticated(req, url, apiKey)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized: 请先使用 API Key 登录面板' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const modelId = String(body.modelId || '').trim();
+        if (!modelId) {
+          return sendJson(res, 400, { ok: false, error: '缺少 modelId' });
+        }
+        const out = relayClient.modelCatalog.removeModel(modelId);
+        return sendJson(res, 200, {
+          ok: true,
+          removed: out.removed,
+          ...out.state,
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/models/refresh') {
+        if (!isPanelAuthenticated(req, url, apiKey)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized: 请先使用 API Key 登录面板' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          if (body.preview === true) {
+            const preview = await relayClient.previewUpstreamModels({
+              accountId: body.accountId || undefined,
+              cookies: body.cookies || undefined,
+              authUser: body.authUser,
+              allowFallback: body.accountId ? false : true,
+            });
+            return sendJson(res, 200, { ok: true, preview: true, ...preview });
+          }
+          const result = await relayClient.fetchUpstreamModels({
+            accountId: body.accountId || undefined,
+            cookies: body.cookies || undefined,
+            authUser: body.authUser,
+            autoApplyIfEmpty: body.autoApplyIfEmpty !== false,
+            allowFallback: body.accountId ? false : true,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            fetchedCount: result.fetchedCount,
+            addedCount: result.addedCount,
+            removedCount: result.removedCount,
+            ...result.state,
+          });
+        } catch (err) {
+          return sendJson(res, err.httpStatus || 502, {
+            ok: false,
+            error: err && err.message ? err.message : '获取上游模型列表失败',
+          });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/models/config') {
+        if (!isPanelAuthenticated(req, url, apiKey)) {
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized: 请先使用 API Key 登录面板' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const nextState = relayClient.modelCatalog.updateConfig({
+          templates: body.templates,
+          modelConfigs: body.modelConfigs,
+          replaceModelConfigs: Boolean(body.replaceModelConfigs),
+          applyTemplateTo: body.applyTemplateTo,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          ...nextState,
         });
       }
 
       if (req.method === 'GET' && pathname === '/v1/models') {
+        const expanded = relayClient.modelCatalog.getExpandedModels();
         return sendJson(res, 200, {
           object: 'list',
-          data: SUPPORTED_MODELS.map((m) => ({
+          data: expanded.map((m) => ({
             id: m.id,
             object: 'model',
             owned_by: 'google-aistudio',
@@ -3102,15 +3420,19 @@ function createRelayServer(options = {}) {
       }
 
       if (req.method === 'GET' && (pathname === '/v1beta/models' || pathname === '/models')) {
+        const expanded = relayClient.modelCatalog.getExpandedModels();
         return sendJson(res, 200, {
-          models: SUPPORTED_MODELS.map((m) => ({
+          models: expanded.map((m) => ({
             name: `models/${m.id}`,
-            version: '001',
+            version: m.version || '001',
             displayName: m.displayName,
-            description: `${m.displayName} via AI Studio Playground`,
-            inputTokenLimit: 1048576,
-            outputTokenLimit: 65536,
-            supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+            description: m.description || `${m.displayName} via AI Studio Playground`,
+            inputTokenLimit: m.inputTokenLimit || 1048576,
+            outputTokenLimit: m.outputTokenLimit || 65536,
+            supportedGenerationMethods:
+              Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.length > 0
+                ? m.supportedGenerationMethods
+                : ['generateContent', 'streamGenerateContent'],
           })),
         });
       }
@@ -3151,7 +3473,7 @@ function createRelayServer(options = {}) {
           let lastUsage = null;
           let toolCallIndex = 0;
           const tools = body.tools || body.functions || null;
-          const wrappedStream = isAntiCensorModel(body.model);
+          const wrappedStream = relayClient.isAntiCensor(body.model);
           let wrapBuf = '';
           let wrapFallback = '';
 
@@ -3379,7 +3701,7 @@ function createRelayServer(options = {}) {
           let geminiHeadersSent = false;
           let sawFinishReason = false;
           let lastGeminiUsage = null;
-          const geminiWrapped = isAntiCensorModel(model);
+          const geminiWrapped = relayClient.isAntiCensor(model);
           let gWrapBuf = '';
           let gWrapFallback = '';
           const ensureGeminiHeaders = () => {
@@ -3616,6 +3938,7 @@ function createRelayServer(options = {}) {
       };
     },
     async close() {
+      clearTimeout(startupRotateTimer);
       clearInterval(rotateTimer);
       await new Promise((resolve) => server.close(() => resolve()));
     },
@@ -3631,6 +3954,8 @@ module.exports = {
   applyAntiCensorToDelta,
   isAntiCensorModel,
   stripAntiCensorPrefix,
+  ModelCatalogStore,
+  parseListModelsResponse,
   WaaRelayClient,
   createRelayServer,
   IncrementalJspbFrameParser,
