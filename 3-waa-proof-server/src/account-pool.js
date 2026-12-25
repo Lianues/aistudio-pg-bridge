@@ -432,6 +432,11 @@ class Semaphore {
 class AccountPool {
   constructor(options = {}) {
     this.hotTtlMs = Number(options.hotTtlMs ?? 60 * 60 * 1000);
+    // Upstream Waa/Create sessions expire in ~15-20 min; refresh VM proactively at 12 min
+    // so long-running active accounts never mint against an expired challenge session.
+    this.maxRuntimeAgeMs = Number(
+      options.maxRuntimeAgeMs ?? process.env.MAX_RUNTIME_AGE_MS ?? 12 * 60 * 1000,
+    );
     this.sweepIntervalMs = Number(options.sweepIntervalMs ?? 60 * 1000);
     this.initSemaphore = new Semaphore(options.maxConcurrentInits || 16);
     this.entries = new Map();
@@ -444,9 +449,9 @@ class AccountPool {
   }
 
   /**
-   * Single-tier pool: an entry lives exactly as long as its hot VM. Once the
-   * VM has been idle for `hotTtlMs` it is disposed and the entry is dropped —
-   * the caller always re-sends cookies, so nothing is retained in between.
+   * Single-tier pool: idle entries are deleted after `hotTtlMs`, while active
+   * VM runtimes older than `maxRuntimeAgeMs` are disposed so the next mint
+   * re-establishes a fresh upstream Waa/Create session.
    */
   sweep(now = Date.now()) {
     for (const [id, entry] of this.entries.entries()) {
@@ -456,10 +461,12 @@ class AccountPool {
           ? entry.runtime.proof.waa.initStarted
           : 0;
       const idleExpired = now - entry.lastActiveAt >= this.hotTtlMs;
-      const ageExpired = Boolean(initStarted && now - initStarted >= this.hotTtlMs);
-      if (idleExpired || ageExpired) {
+      const ageExpired = Boolean(initStarted && now - initStarted >= this.maxRuntimeAgeMs);
+      if (idleExpired) {
         this._disposeRuntime(entry);
         this.entries.delete(id);
+      } else if (ageExpired) {
+        this._disposeRuntime(entry);
       }
     }
   }
@@ -526,11 +533,12 @@ class AccountPool {
       for (const [k, v] of incomingMap.entries()) {
         if (v) entry.cookieMap.set(k, v);
       }
-      if ((forceRefresh || psidtsRotated) && entry.runtime) {
-        this._disposeRuntime(entry);
-      }
-      const initStarted = entry.runtime && entry.runtime.proof && entry.runtime.proof.waa ? entry.runtime.proof.waa.initStarted : 0;
-      if (initStarted && now - initStarted > this.hotTtlMs) {
+      const initStarted =
+        entry.runtime && entry.runtime.proof && entry.runtime.proof.waa
+          ? entry.runtime.proof.waa.initStarted
+          : 0;
+      const runtimeStale = Boolean(initStarted && now - initStarted >= this.maxRuntimeAgeMs);
+      if ((forceRefresh || psidtsRotated || runtimeStale) && entry.runtime) {
         this._disposeRuntime(entry);
       }
       if (entry.runtime && entry.runtime.ready) {
@@ -584,7 +592,10 @@ class AccountPool {
         ]).finally(() => {
           if (initTimer) clearTimeout(initTimer);
         });
-        entry.cookieMap = rt.cookieMap;
+        for (const [k, v] of rt.cookieMap.entries()) {
+          if (v) entry.cookieMap.set(k, v);
+        }
+        rt.cookieMap = entry.cookieMap;
         entry.runtime = rt;
         entry.lastActiveAt = Date.now();
 

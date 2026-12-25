@@ -145,22 +145,90 @@ function summarizeCookies(map) {
   };
 }
 
-function applySetCookies(map, setCookieHeaders) {
+const ALLOWED_COOKIE_NAMES = new Set([
+  'SID',
+  'HSID',
+  'SSID',
+  'APISID',
+  'SAPISID',
+  '__Secure-1PSID',
+  '__Secure-3PSID',
+  '__Secure-1PAPISID',
+  '__Secure-3PAPISID',
+  '__Secure-1PSIDTS',
+  '__Secure-3PSIDTS',
+  'SIDCC',
+  '__Secure-1PSIDCC',
+  '__Secure-3PSIDCC',
+  'NID',
+  ...ACCOUNT_HOST_ONLY_COOKIES,
+]);
+
+const PSIDTS_ONLY_COOKIES = [
+  '__Secure-1PSID',
+  '__Secure-3PSID',
+  '__Secure-1PSIDTS',
+  '__Secure-3PSIDTS',
+];
+
+function applySetCookies(map, setCookieHeaders, options = {}) {
   const updated = [];
   if (!map || !Array.isArray(setCookieHeaders)) return updated;
+  const sourceHost = options.sourceHost ? String(options.sourceHost).toLowerCase() : '';
+  const now = Date.now();
+
   for (const raw of setCookieHeaders) {
     if (!raw || typeof raw !== 'string') continue;
-    const parts = raw.split(';').map((s) => s.trim());
+    const parts = raw.split(';').map((s) => s.trim()).filter(Boolean);
     const [nv, ...attrs] = parts;
     if (!nv) continue;
     const eq = nv.indexOf('=');
     if (eq <= 0) continue;
     const name = nv.slice(0, eq).trim();
     const val = nv.slice(eq + 1).trim();
-    if (!val || val === 'deleted') continue;
-    const attrStr = attrs.join('; ');
-    if (/domain=[^;]*gstatic\.com/i.test(attrStr)) continue;
-    if (/expires=[^;]*19[789]\d/i.test(attrStr)) continue;
+    if (!ALLOWED_COOKIE_NAMES.has(name)) continue;
+    if (!val || val === 'deleted' || val === '""') continue;
+
+    let domainAttr = '';
+    let pathAttr = '';
+    let expired = false;
+    for (const attr of attrs) {
+      const aEq = attr.indexOf('=');
+      const aKey = (aEq > 0 ? attr.slice(0, aEq) : attr).trim().toLowerCase();
+      const aVal = aEq > 0 ? attr.slice(aEq + 1).trim() : '';
+      if (aKey === 'domain') {
+        domainAttr = aVal.replace(/^\.+/, '').toLowerCase();
+      } else if (aKey === 'path') {
+        pathAttr = aVal;
+      } else if (aKey === 'max-age') {
+        const maxAge = Number(aVal);
+        if (!Number.isNaN(maxAge) && maxAge <= 0) {
+          expired = true;
+          break;
+        }
+      } else if (aKey === 'expires') {
+        if (/19[789]\d/i.test(aVal)) {
+          expired = true;
+          break;
+        }
+        const expMs = Date.parse(aVal);
+        if (!Number.isNaN(expMs) && expMs <= now) {
+          expired = true;
+          break;
+        }
+      }
+    }
+    if (expired) continue;
+    if (pathAttr && pathAttr !== '/') continue;
+
+    if (ACCOUNT_HOST_ONLY_COOKIES.has(name)) {
+      if (domainAttr && domainAttr !== 'accounts.google.com') continue;
+      if (!domainAttr && sourceHost && sourceHost !== 'accounts.google.com') continue;
+    } else {
+      if (domainAttr && domainAttr !== 'google.com') continue;
+      if (!domainAttr && sourceHost) continue;
+    }
+
     if (map.get(name) !== val) {
       map.set(name, val);
       updated.push(name);
@@ -169,47 +237,180 @@ function applySetCookies(map, setCookieHeaders) {
   return updated;
 }
 
+const ROTATE_OG_PID = 1;
+const ROTATE_ORIGIN = 'https://www.google.com';
+const ROTATE_PAGE_URL =
+  `https://accounts.google.com/RotateCookiesPage?og_pid=${ROTATE_OG_PID}&rot=3&origin=${encodeURIComponent(ROTATE_ORIGIN)}&exp_id=0`;
+const SERVER_TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_TOKEN_CACHE_SIZE = 512;
+const sessionTokenCache = new Map();
+
+function computeRotationSessionKey(map) {
+  return (
+    map.get('SAPISID') ||
+    map.get('__Secure-1PSID') ||
+    map.get('__Secure-3PSID') ||
+    map.get('SID') ||
+    Array.from(map.values()).join('|')
+  );
+}
+
+function parseRotateCookiesPageToken(html) {
+  if (!html || typeof html !== 'string') return null;
+  const m = html.match(/\binit\s*\(\s*['"](-?\d{5,20})['"]/);
+  if (!m || !m[1]) return null;
+  try {
+    const bi = BigInt(m[1]);
+    if (bi < -9223372036854775808n || bi > 9223372036854775807n) return null;
+    return m[1];
+  } catch {
+    return null;
+  }
+}
+
+function cacheRotationToken(sessionKey, info) {
+  if (!sessionKey) return;
+  if (!sessionTokenCache.has(sessionKey) && sessionTokenCache.size >= MAX_TOKEN_CACHE_SIZE) {
+    const oldestKey = sessionTokenCache.keys().next().value;
+    if (oldestKey !== undefined) sessionTokenCache.delete(oldestKey);
+  }
+  sessionTokenCache.set(sessionKey, info);
+}
+
+async function resolveSessionRotationToken(map, options = {}) {
+  const sessionKey = computeRotationSessionKey(map);
+  const now = Date.now();
+  const cached = sessionKey ? sessionTokenCache.get(sessionKey) : null;
+  if (cached && !options.forceTokenRefresh && now - cached.fetchedAt < SERVER_TOKEN_TTL_MS) {
+    return { ok: true, ...cached, pageStatus: 200, pageUpdated: [] };
+  }
+
+  const fetchFn = options.fetchFn || globalThis.fetch;
+  const ua =
+    options.userAgent ||
+    process.env.WAA_UA ||
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+  const pageUpdated = [];
+
+  const pageRes = await fetchFn(ROTATE_PAGE_URL, {
+    method: 'GET',
+    headers: {
+      cookie: toCookieHeader(map, { includeAccountHost: true }),
+      'user-agent': ua,
+      referer: `${ROTATE_ORIGIN}/`,
+      accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(options.pageTimeoutMs || 10000),
+  });
+  const pageCookies =
+    pageRes.headers && typeof pageRes.headers.getSetCookie === 'function'
+      ? pageRes.headers.getSetCookie()
+      : [];
+  if (pageCookies.length > 0) {
+    pageUpdated.push(
+      ...applySetCookies(map, pageCookies, { sourceHost: 'accounts.google.com' }),
+    );
+  }
+  if (pageRes.status !== 200) {
+    if (sessionKey) sessionTokenCache.delete(sessionKey);
+    return {
+      ok: false,
+      pageStatus: pageRes.status,
+      pageUpdated,
+      skipped: pageRes.status >= 300 && pageRes.status < 400 ? 'signed_out' : `page_http_${pageRes.status}`,
+    };
+  }
+
+  const html = await pageRes.text();
+  const serverToken = parseRotateCookiesPageToken(html);
+  if (!serverToken) {
+    if (sessionKey) sessionTokenCache.delete(sessionKey);
+    return {
+      ok: false,
+      pageStatus: pageRes.status,
+      pageUpdated,
+      skipped: 'missing_init_token',
+    };
+  }
+
+  const entry = {
+    ogPid: ROTATE_OG_PID,
+    token: serverToken,
+    referer: ROTATE_PAGE_URL,
+    fetchedAt: Date.now(),
+  };
+  cacheRotationToken(sessionKey, entry);
+  return { ok: true, ...entry, pageStatus: 200, pageUpdated };
+}
+
 /**
  * Call Google's background session rotation endpoint (`accounts.google.com/RotateCookies`)
  * to refresh short-lived `__Secure-1PSIDTS`, `__Secure-3PSIDTS`, `SIDCC`,
  * `__Secure-1PSIDCC`, `__Secure-3PSIDCC` cookies using the long-lived (400-day)
- * `SID` / `__Secure-1PSID` / `__Secure-3PSID` master cookies.
+ * `SID` / `__Secure-1PSID` / `LSID` master cookies.
  */
 async function rotateGoogleCookies(map, options = {}) {
   if (!map || map.size === 0) return { ok: false, status: 0, updated: [] };
-  // Never call accounts.google.com/RotateCookies unless the accounts.google.com
-  // host-only session cookies (LSID / __Host-1PLSID / __Host-3PLSID) are present,
-  // because calling RotateCookies with only .google.com cookies can cause Google
-  // to invalidate the SID session.
-  if (
-    !map.has('LSID') &&
-    !map.has('__Host-1PLSID') &&
-    !map.has('__Host-3PLSID') &&
-    !map.has('__Secure-1PSIDTS') &&
-    !map.has('__Secure-3PSIDTS')
-  ) {
+  const hasPsidts =
+    map.has('__Secure-1PSIDTS') || map.has('__Secure-3PSIDTS');
+  if (!hasPsidts) {
+    return { ok: false, status: 0, updated: [], skipped: 'no_psidts' };
+  }
+  const hasLsid =
+    map.has('LSID') ||
+    map.has('__Host-1PLSID') ||
+    map.has('__Host-3PLSID');
+  if (!hasLsid) {
     return { ok: false, status: 0, updated: [], skipped: 'missing_lsid' };
   }
-  const ua = options.userAgent ||
+
+  const fetchFn = options.fetchFn || globalThis.fetch;
+  const ua =
+    options.userAgent ||
+    process.env.WAA_UA ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
   try {
-    const res = await globalThis.fetch('https://accounts.google.com/RotateCookies', {
+    const sessionKey = computeRotationSessionKey(map);
+    const tokenInfo = await resolveSessionRotationToken(map, options);
+    const updatedSet = new Set(tokenInfo.pageUpdated || []);
+    if (!tokenInfo.ok) {
+      const status = tokenInfo.skipped === 'signed_out' ? 401 : (tokenInfo.pageStatus || 0);
+      return {
+        ok: false,
+        status,
+        updated: Array.from(updatedSet),
+        skipped: tokenInfo.skipped,
+      };
+    }
+
+    const res = await fetchFn('https://accounts.google.com/RotateCookies', {
       method: 'POST',
       headers: {
         cookie: toCookieHeader(map, { includeAccountHost: true }),
         'user-agent': ua,
         'content-type': 'application/json',
         origin: 'https://accounts.google.com',
-        referer: 'https://accounts.google.com/RotateCookiesPage',
+        referer: tokenInfo.referer,
       },
-      body: JSON.stringify([null, '-1234567890', 0]),
+      body: JSON.stringify([tokenInfo.ogPid, tokenInfo.token]),
       signal: AbortSignal.timeout(options.timeoutMs || 15000),
     });
     const sc = (res.headers && typeof res.headers.getSetCookie === 'function')
       ? res.headers.getSetCookie()
       : [];
-    const updated = applySetCookies(map, sc);
-    return { ok: res.status === 200, status: res.status, updated };
+    for (const name of applySetCookies(map, sc, { sourceHost: 'accounts.google.com' })) {
+      updatedSet.add(name);
+    }
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      sessionTokenCache.delete(sessionKey);
+    }
+    return {
+      ok: res.status === 200,
+      status: res.status,
+      updated: Array.from(updatedSet),
+      tokenSource: 'page',
+    };
   } catch (e) {
     return { ok: false, status: 0, updated: [], error: e && e.message };
   }

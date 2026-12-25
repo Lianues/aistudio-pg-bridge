@@ -62,9 +62,12 @@ class CookieStore {
       if (!name.toLowerCase().endsWith('.json') || name === 'users.json') continue;
       const file = path.join(this.dir, name);
       try {
+        const stat = fs.statSync(file);
+        const mtimeMs = Math.floor(Number(stat && stat.mtimeMs) || 0);
         const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (parsed && typeof parsed.cookies === 'string' && parsed.cookies.trim()) {
-          out.push({ file, data: parsed });
+          const sortTs = Number(parsed.updatedAt || parsed.addedAt || mtimeMs || 0);
+          out.push({ file, data: parsed, mtimeMs, sortTs });
         } else {
           console.warn(`[cookie-store] 跳过缺少 cookies 字段的文件: ${file}`);
         }
@@ -72,6 +75,9 @@ class CookieStore {
         console.warn(`[cookie-store] 跳过无法解析的文件: ${file} (${err.message})`);
       }
     }
+    // Load older snapshots first so newer persisted state (`acc_<hash>.json`) or a
+    // freshly overwritten manual file deterministically wins on startup.
+    out.sort((a, b) => a.sortTs - b.sortTs);
     return out;
   }
 

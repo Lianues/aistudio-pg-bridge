@@ -20,8 +20,11 @@ const {
 } = require('./dashboard');
 const {
   rotateGoogleCookies,
+  refreshAiStudioSidcc,
   applySetCookies,
   toCookieHeader,
+  resolveUserAgent,
+  PSIDTS_COOKIE_NAMES,
 } = require('./cookie-rotate');
 const {
   fetchWithSystemProxyFallback,
@@ -347,15 +350,14 @@ const EXPIRED_SESSION_REASON = 'AI Studio 会话已失效（需重新导出 Cook
  * else (429, 5xx, network failure) is treated as ALIVE so a transient hiccup
  * can never mark a working credential as dead.
  */
-async function probeAiStudioSession(cookieHeader) {
+async function probeAiStudioSession(cookieHeader, userAgent = null) {
   if (!cookieHeader) return { alive: false, reason: 'no_cookies' };
   try {
     const res = await fetchWithSystemProxyFallback(AISTUDIO_HOME_URL, {
       method: 'GET',
       headers: {
         cookie: cookieHeader,
-        'user-agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36',
+        'user-agent': resolveUserAgent(userAgent),
       },
       redirect: 'manual',
     });
@@ -1947,9 +1949,7 @@ class WaaRelayClient {
         this.accountStore.addAccount(this.defaultCookies, this.defaultAuthUser, null, 'startup');
       } catch {}
     }
-    this.userAgent =
-      options.userAgent ||
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
+    this.userAgent = resolveUserAgent(options.userAgent);
   }
 
   async requestProof({ cookies, authUser, g1Tier, model, wireContents, generationConfig, forceRefresh }) {
@@ -1978,34 +1978,75 @@ class WaaRelayClient {
   }
 
   /** Persist refreshed cookies back into the account store (memory + cookies/*.json). */
-  updateStoredCookies(rawCookies, authUser, newHeader) {
+  updateStoredCookies(rawCookies, authUser, newHeader, options = {}) {
     if (!this.accountStore || typeof this.accountStore.updateCookies !== 'function') return;
     try {
-      this.accountStore.updateCookies(rawCookies, authUser, newHeader);
+      this.accountStore.updateCookies(rawCookies, authUser, newHeader, options);
     } catch (err) {
       console.warn(`[relay] 回写 Cookie 失败: ${err.message}`);
     }
   }
 
   /**
-   * Rotate the account cookies locally (accounts.google.com/RotateCookies).
+   * Lightweight clients6 keep-alive for 18-item non-PSIDTS sessions.
+   * Refreshes `SIDCC` family cookies without touching `accounts.google.com`.
+   */
+  async keepAliveSidcc(rawCookies, authUser, info = null) {
+    const min = extractMinimalCookies(rawCookies || '');
+    if (min.map.size === 0) return null;
+    const result = await refreshAiStudioSidcc(min.map, {
+      authUser: authUser ?? this.defaultAuthUser,
+      googleApiKey: this.googleApiKey,
+      origin: this.origin,
+      userAgent: this.userAgent,
+    });
+    if (info) {
+      info.status = result.status;
+      info.updated = result.updated || [];
+      info.skipped = result.skipped || null;
+      info.mode = 'sidcc_keepalive';
+    }
+    if (result.ok) {
+      const header = toCookieHeader(min.map);
+      this.updateStoredCookies(rawCookies, authUser, header, { markRotated: true });
+      if (result.updated && result.updated.length > 0) {
+        return header;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Rotate the account cookies locally:
+   *   - 20-item sessions (with `*PSIDTS`): `accounts.google.com/RotateCookiesPage` -> `/RotateCookies`
+   *   - 18-item non-DBSC sessions (without `*PSIDTS`): lightweight `clients6` `SIDCC` keep-alive
    * Returns the refreshed cookie header, or null when rotation was skipped/failed.
    */
   async rotateAccountCookies(rawCookies, authUser, info = null) {
     const min = extractMinimalCookies(rawCookies || '');
     if (min.map.size === 0) return null;
+    const hasPsidts =
+      min.map.has('__Secure-1PSIDTS') || min.map.has('__Secure-3PSIDTS');
+    if (!hasPsidts) {
+      return this.keepAliveSidcc(rawCookies, authUser, info);
+    }
     const store = this.accountStore;
     const result = await rotateGoogleCookies(min.map, { userAgent: this.userAgent });
     if (info) {
       info.status = result.status;
       info.updated = result.updated || [];
+      info.skipped = result.skipped || null;
+      info.mode = 'rotate_cookies';
     }
     if (result.ok) {
       const header = toCookieHeader(min.map);
-      this.updateStoredCookies(rawCookies, authUser, header);
+      this.updateStoredCookies(rawCookies, authUser, header, { markRotated: true });
       if (result.updated && result.updated.length > 0) {
         return header;
       }
+    }
+    if (result.skipped === 'no_psidts') {
+      return null;
     }
     const anchor = computeSessionAnchor(min.map);
     if (anchor && store && store.accounts) {
@@ -2029,7 +2070,7 @@ class WaaRelayClient {
         const sibResult = await rotateGoogleCookies(sibMap, { userAgent: this.userAgent });
         if (sibResult.ok) {
           const header = toCookieHeader(sibMap);
-          this.updateStoredCookies(rawCookies, authUser, header);
+          this.updateStoredCookies(rawCookies, authUser, header, { markRotated: true });
           return header;
         }
       }
@@ -2064,7 +2105,7 @@ class WaaRelayClient {
 
   /** Public wrapper so the rotation loop can probe without re-implementing it. */
   probeAiStudioSession(cookieHeader) {
-    return probeAiStudioSession(cookieHeader);
+    return probeAiStudioSession(cookieHeader, this.userAgent);
   }
 
   isAntiCensor(model) {
@@ -2421,9 +2462,15 @@ class WaaRelayClient {
     if (setCookies.length > 0) {
       // Apply Google's cookie rotation to our own (authoritative) copy.
       const map = new Map(minimal.map);
-      if (applySetCookies(map, setCookies).length > 0) {
+      const hadPsidts = map.has('__Secure-1PSIDTS') || map.has('__Secure-3PSIDTS');
+      if (
+        applySetCookies(map, setCookies, {
+          sourceHost: 'alkalimakersuite-pa.clients6.google.com',
+          disallowNames: hadPsidts ? null : PSIDTS_COOKIE_NAMES,
+        }).length > 0
+      ) {
         auth.cookies = toCookieHeader(map);
-        this.updateStoredCookies(cookies, authUser, auth.cookies);
+        this.updateStoredCookies(cookies, authUser, auth.cookies, { markRotated: false });
       }
     }
 
@@ -2446,7 +2493,7 @@ class WaaRelayClient {
           {
             ...params,
             wireContents: resolvedWireContents,
-            model: targetModel,
+            model: model || targetModel,
             cookies: auth.cookies,
             g1Tier: resolvedTier,
           },
@@ -2497,27 +2544,26 @@ class WaaRelayClient {
         // When rotation succeeds, immediately retry the CURRENT account in-place
         // with the freshly rotated cookies BEFORE failing over to the next account!
         const rotateKey = accountId || 'default';
+        const retryModel = model || targetModel;
         if (res.status === 401 && !state.rotatedAccounts.has(rotateKey)) {
           state.rotatedAccounts.add(rotateKey);
-          // A 401 usually means the AI Studio session itself is gone; rotating
-          // such a cookie set can't revive it and looks like token replay to
-          // Google. Probe first, only rotate a session that is still alive.
-          const beforeTs = extractMinimalCookies(auth.cookies || '').map.get('__Secure-1PSIDTS') || '';
-          const probe = await probeAiStudioSession(auth.cookies);
+          const beforeMap = extractMinimalCookies(auth.cookies || '').map;
+          const beforeTs = `${beforeMap.get('__Secure-1PSIDTS') || ''}|${beforeMap.get('__Secure-3PSIDTS') || ''}`;
+          const probe = await probeAiStudioSession(auth.cookies, this.userAgent);
           if (!probe.alive) {
             this.markAccountExpired(auth.cookies, auth.authUser);
           } else {
             const rotated = await this.rotateAccountCookies(auth.cookies, auth.authUser);
-            const afterTs = rotated
-              ? extractMinimalCookies(rotated).map.get('__Secure-1PSIDTS') || ''
-              : '';
-            if (rotated && afterTs && afterTs !== beforeTs) {
+            const afterMap = rotated ? extractMinimalCookies(rotated).map : new Map();
+            const afterTs = `${afterMap.get('__Secure-1PSIDTS') || ''}|${afterMap.get('__Secure-3PSIDTS') || ''}`;
+            if (rotated && afterTs !== '|' && afterTs !== beforeTs) {
               return this.openGenerateStream(
                 {
                   ...params,
                   wireContents: resolvedWireContents,
-                  model: targetModel,
+                  model: retryModel,
                   cookies: rotated,
+                  forceRefresh: true,
                 },
                 state,
               );
@@ -2528,19 +2574,31 @@ class WaaRelayClient {
         if (res.status === 403) {
           if (!state.rotatedAccounts.has(rotateKey)) {
             state.rotatedAccounts.add(rotateKey);
-            const rotated = await this.rotateAccountCookies(auth.cookies, auth.authUser);
-            if (rotated) {
-              return this.openGenerateStream(
-                {
-                  ...params,
-                  wireContents: resolvedWireContents,
-                  model: targetModel,
-                  cookies: rotated,
-                  g1Tier: resolvedTier,
-                  forceRefresh: true,
-                },
-                state,
-              );
+            const resolvedAccId =
+              accountId ||
+              (minimal.map.size > 0 ? computeAccountId(minimal.map, auth.authUser ?? 0) : null);
+            const accEntry =
+              resolvedAccId && this.accountStore && this.accountStore.accounts
+                ? this.accountStore.accounts.get(resolvedAccId)
+                : null;
+            const sinceLastRotate = Date.now() - Number((accEntry && accEntry.lastRotatedAt) || 0);
+            // Throttle emergency RotateCookies on 403 to at most once per 60s per account
+            // so concurrent 403s never trip Google's RotateCookies rate limit.
+            if (!accEntry || sinceLastRotate >= 60_000) {
+              const rotated = await this.rotateAccountCookies(auth.cookies, auth.authUser);
+              if (rotated) {
+                return this.openGenerateStream(
+                  {
+                    ...params,
+                    wireContents: resolvedWireContents,
+                    model: retryModel,
+                    cookies: rotated,
+                    g1Tier: resolvedTier,
+                    forceRefresh: true,
+                  },
+                  state,
+                );
+              }
             }
           }
           const count403 = (state.retry403Counts && state.retry403Counts.get(rotateKey)) || 0;
@@ -2550,7 +2608,7 @@ class WaaRelayClient {
               {
                 ...params,
                 wireContents: resolvedWireContents,
-                model: targetModel,
+                model: retryModel,
                 cookies: auth.cookies,
                 g1Tier: resolvedTier,
                 forceRefresh: true,
@@ -2613,7 +2671,7 @@ class WaaRelayClient {
       {
         wireContents,
         tools: params.tools,
-        model: targetModel,
+        model: params.model || targetModel,
         generationConfig: params.generationConfig,
         cookies: next.cookies,
         authUser: next.authUser,
@@ -2789,26 +2847,36 @@ class WaaRelayClient {
   }
 }
 
-function readJsonBody(req, maxBytes = 8 * 1024 * 1024) {
+function readJsonBody(req, maxBytes = Number(process.env.MAX_BODY_BYTES || 0)) {
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 0;
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > maxBytes) {
-        reject(new Error('Request body too large'));
-        req.destroy();
+      if (limit > 0 && total > limit) {
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        const err = new Error(`Request body too large (limit ${limit} bytes)`);
+        err.httpStatus = 413;
+        reject(err);
+        return;
+      }
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
       } catch (e) {
-        reject(new Error(`Invalid JSON body: ${e.message}`));
+        const err = new Error(`Invalid JSON body: ${e.message}`);
+        err.httpStatus = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
@@ -3865,6 +3933,10 @@ function createRelayServer(options = {}) {
     }
   });
 
+  const sidccKeepAliveIntervalMs = Math.max(
+    180_000,
+    Number(process.env.SIDCC_KEEPALIVE_INTERVAL_MS || 900_000),
+  );
   let rotatingAll = false;
   const rotateAllAccounts = async (forceAll = false) => {
     if (rotatingAll) return;
@@ -3875,29 +3947,54 @@ function createRelayServer(options = {}) {
       for (const entry of relayClient.accountStore.accounts.values()) {
         if (entry && entry.cookies) {
           if (entry.expiredAt) continue;
-          const lastTs = Number(entry.lastRotatedAt || entry.updatedAt || entry.addedAt || 0);
-          if (!forceAll && lastTs && now - lastTs < 420_000) {
-            continue;
+          const minMap = extractMinimalCookies(entry.cookies).map;
+          const hasPsidts = minMap.has('__Secure-1PSIDTS') || minMap.has('__Secure-3PSIDTS');
+          if (hasPsidts) {
+            // 20-item session: check `lastRotatedAt` exclusively (never `updatedAt`,
+            // which advances on passive SIDCC Set-Cookie and would starve RotateCookies).
+            const lastRot = Number(entry.lastRotatedAt || 0);
+            if (!forceAll && lastRot && now - lastRot < 420_000) {
+              continue;
+            }
+          } else {
+            // 18-item non-PSIDTS session: active GenerateContent traffic already
+            // refreshes SIDCC, so only fire lightweight clients6 keep-alive when idle
+            // for `sidccKeepAliveIntervalMs` (default 15 min) or stale on startup.
+            const lastFresh = Math.max(
+              Number(entry.lastRotatedAt || 0),
+              Number(entry.updatedAt || 0),
+            );
+            if (!forceAll && lastFresh && now - lastFresh < sidccKeepAliveIntervalMs) {
+              continue;
+            }
           }
-          const anchor = computeSessionAnchor(extractMinimalCookies(entry.cookies).map);
+          const anchor = computeSessionAnchor(minMap);
           if (anchor) {
             if (seenAnchors.has(anchor)) continue;
             seenAnchors.add(anchor);
           }
-          const beforeTs = extractMinimalCookies(entry.cookies).map.get('__Secure-1PSIDTS') || '';
+          const beforeTs = minMap.get('__Secure-1PSIDTS') || '';
           const rotInfo = {};
           await relayClient.rotateAccountCookies(entry.cookies, entry.authUser, rotInfo);
-          entry.lastRotatedAt = Date.now();
-          // 401 from RotateCookies == this PSIDTS chain was superseded elsewhere
-          // (browser tab or a second rotation source). The credential is dead.
-          if (rotInfo.status === 401) {
-            relayClient.markAccountExpired(entry.cookies, entry.authUser);
-            continue;
+          if (rotInfo.status === 200 || rotInfo.skipped) {
+            entry.lastRotatedAt = Date.now();
+          }
+          // 401 from RotateCookies / keepAliveSidcc (or missing_init_token on RotateCookiesPage):
+          // verify AI Studio liveness and stop touching dead sessions immediately.
+          if (rotInfo.status === 401 || rotInfo.skipped === 'missing_init_token') {
+            const probe = await relayClient.probeAiStudioSession(entry.cookies);
+            if (
+              !probe.alive ||
+              (rotInfo.status === 401 && rotInfo.mode === 'rotate_cookies' && !rotInfo.skipped)
+            ) {
+              relayClient.markAccountExpired(entry.cookies, entry.authUser);
+              continue;
+            }
           }
           const afterTs = extractMinimalCookies(entry.cookies).map.get('__Secure-1PSIDTS') || '';
-          // Rotation only refreshes SIDCC; when PSIDTS didn't move and AI Studio
-          // already reports the session as signed out, stop touching it.
-          if (rotInfo.status === 200 && afterTs && beforeTs && afterTs === beforeTs) {
+          // When PSIDTS didn't move on a 20-item session and AI Studio already reports
+          // the session as signed out, stop touching it.
+          if (hasPsidts && rotInfo.status === 200 && afterTs && beforeTs && afterTs === beforeTs) {
             const probe = await relayClient.probeAiStudioSession(entry.cookies);
             if (!probe.alive) {
               relayClient.markAccountExpired(entry.cookies, entry.authUser);

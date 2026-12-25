@@ -64,8 +64,12 @@ class Runtime {
         instrumentProgram: cfg.instrumentProgram,
       });
       if (!this.ms.ns || !this.ms.internal) throw new Error('bundle did not load default_MakerSuite/__internal');
-      this.ms.env.onSetCookies = (sc) => {
-        const upd = applySetCookies(this.cookieMap, sc);
+      this.ms.env.onSetCookies = (sc, reqUrl) => {
+        let sourceHost = '';
+        try {
+          if (reqUrl) sourceHost = new URL(reqUrl).hostname;
+        } catch {}
+        const upd = applySetCookies(this.cookieMap, sc, sourceHost ? { sourceHost } : {});
         if (upd.length) this._syncCookies(upd, 'Set-Cookie');
       };
       this.log('debug', `bundle ready: ${this.ms.symbols.length} symbols, apiKey=${this.ms.apiKey ? this.ms.apiKey.slice(0, 8) + '…' : 'none'}`);
@@ -171,15 +175,22 @@ class Runtime {
 
   _syncCookies(updatedNames = [], via = 'rotate') {
     const header = toCookieHeader(this.cookieMap);
+    const authHeader = buildAuthorization(this.cookieMap, this.cfg.origin);
     this.cfg.cookies = header;
     if (this.client) this.client.setCookies(header);
     if (this.ms && this.ms.env && typeof this.ms.env.setCookies === 'function') {
       this.ms.env.setCookies(header);
     }
-    if (this.proof && this.proof.service) {
-      this.proof.service.cookies = header;
-      this.proof.service.cookieMap = this.cookieMap;
-      this.proof.service.authorization = buildAuthorization(this.cookieMap, this.cfg.origin);
+    if (this.proof) {
+      this.proof.cookies = header;
+      this.proof.cookieMap = this.cookieMap;
+      this.proof.authorization = authHeader;
+      const waaSvc = this.proof.waa || this.proof.service;
+      if (waaSvc) {
+        waaSvc.cookies = header;
+        waaSvc.cookieMap = this.cookieMap;
+        waaSvc.authorization = authHeader;
+      }
     }
     this.log('debug', `cookies refreshed via ${via}: [${updatedNames.join(', ')}]`);
     const now = Date.now();
